@@ -6,7 +6,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 
 | 段階 | 内容 |
 |---|---|
-| 0. デザイン | 参考資料を検索して原則3案の画像を提示し、ユーザーの選択か再生成を待つ |
+| 0. デザイン | デザインが未確定なら資料を調べて候補を提示する。確定済みなら資料を記録して段階1へ進む |
 | 1. 準備 | アバターを実測し、作業用の`.blend`を作る |
 | 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
 | 3. 造形 | 厚み、ディテール、UV。人の作る衣装にならって面を割り、シーム・テクセル密度・共有アトラスを整えてトポロジー・UV・ポリゴン数を判定する |
@@ -51,7 +51,7 @@ Copy-Item -Recurse -Force skills\vrchat-outfit-modelling "$HOME\.claude\skills\"
 
 ## 使い方
 
-Claude Codeに、アバターと作りたい服を伝えます。
+Claude Codeに、アバターと作りたい服、必要な成果物、対象環境(PCのみかQuest / Androidも含むか)を伝えます。相談や手順の確認は手元の資料で進めます。Blenderは計測・造形・FBX書き出しなどで処理が必要なとき、Unityは着せ付けやそこでしか判定できない確認が依頼に含まれるときに使います。[UnityとVRChatの確認手順](skills/vrchat-outfit-modelling/references/unity-verification.md)
 
 > PlumにタイトなTシャツを作って
 
