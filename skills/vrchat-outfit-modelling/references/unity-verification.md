@@ -10,6 +10,8 @@
 
 ## 保存済みPrefabの確認
 
+質感は[lilToonの保存後の判定](liltoon.md#保存後の判定)に従い、同一条件で比較する。衣装単体で確認済みでも、着用後に変わったMaterialや描画条件は再確認する。
+
 1. **全パーツとMaterial**。PrefabとModular Avatarの処理後に、対応する全SkinnedMeshRendererの骨格、ウェイト、描画状態、Materialスロットを照合する。付属衣装と並べた全身、縫い目やシワの寄り、開口部の表裏と透過を確認する。通常の描画条件で、画面端や揺れものの可動範囲で消える場合はBoundsを見直す。質感差はProbe Anchor、体型変化による陰影の段差はBlend Shape Normalsも調べる。
 2. **素体からの体型追従**。各パーツのMA Blendshape Syncで参照元と対象キーを確認する。Edit Modeで素体側の値を変えて追従を確認し、Play Modeでは既存の操作や、検証用の複製で素体側だけを駆動するテスト用Animationから、全対応パーツが追従することを確かめる。対応するキーの中間値、組み合わせ、値を戻した状態を真横と問題箇所の寄りで見る。衣装側のキーを直接操作する撮影は、形状の確認に使う。[MA Blendshape Sync](https://modular-avatar.nadena.dev/docs/reference/blendshape-sync)
 3. **着脱と揺れ**。着用・取り外し・重ね着で、穴、貫通、下の服に残る影、素体非表示の復帰を確認する。既存の切り替えがある場合は実際の操作でも確認する。MA Shape Changerを使ったときは、対象パーツと素体が正しく連動することを確かめる。動くパーツは[PhysBoneの確認](dynamics.md)も行う。
