@@ -9,18 +9,19 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 | 1. 準備 | アバターを実測し、作業用の`.blend`を作る |
 | 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
 | 3. 造形 | 厚み、ディテール、UV |
-| 4. ウェイト | 素体からウェイトと体型用Shape Keysを写す |
-| 5. 変形確認 | 7種のポーズと体型変更で貫通を測る |
-| 6. 書き出し | FBXを書き出し、再importして照合する |
-| 7. Unity | Modular Avatarで着せ、ビルド処理後の状態を確認する |
+| 4. シワと質感 | シワを設計し、形と描き影に反映する。縫い目、縁取り、柄を描き、lilToonのMaterialを組む |
+| 5. ウェイト | 素体からウェイトと体型用Shape Keysを写す |
+| 6. 変形確認 | 7種のポーズと体型変更で貫通を測る |
+| 7. 書き出し | FBXを書き出し、再importして照合する |
+| 8. Unity | Modular Avatarで着せ、ビルド処理後の状態を確認する |
 
-シワ、フリル、肩や脇のウェイトは手直しが前提です。スカートやコートなど、大きく広がる服ではまだ試していません。
+フリル、肩や脇のウェイトは手直しが前提です。スカートやコートなど、大きく広がる服ではまだ試していません。
 
 ## 対応アバター
 
 | アバター | 対応ファイル | 試作 |
 |---|---|---|
-| プラム -Plum- | [plum.md](skills/vrchat-outfit-modelling/avatars/plum.md) | Tシャツで段階1〜7を確認 |
+| プラム -Plum- | [plum.md](skills/vrchat-outfit-modelling/avatars/plum.md) | Tシャツで段階1〜8を確認 |
 
 ほかのアバターは、[_template.md](skills/vrchat-outfit-modelling/avatars/_template.md)を写して実測値を埋めると追加できます。
 
@@ -33,9 +34,10 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 - Unity 2022.3.22f1、VRChat SDK Avatars 3.10.5
 - Modular Avatar 1.18.7、lilToon 2.3.4
 - [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`(Skillから参照します)
+- [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
 - 対象アバターのデータ(このリポジトリには含みません)
 
-Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます。
+Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。
 
 ## インストール
 
@@ -63,7 +65,7 @@ blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vr
 skills/vrchat-outfit-modelling/
 ├── SKILL.md      # 制作手順
 ├── avatars/      # アバターごとの実測値とひな形
-└── scripts/      # 計測、ウェイト転送、確認、書き出し
+└── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し
 ```
 
 ## 利用規約について

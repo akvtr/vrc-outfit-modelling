@@ -1,9 +1,11 @@
 """Render fixed, repeatable orthographic views of a dressed avatar.
 
 blender -b FILE.blend --factory-startup --python-exit-code 1 --python render_views.py -- \
-    --focus Shirt --out DIR [--prefix stage2] [--show Shirt,Body_base] [--margin 1.35]
+    --focus Shirt --out DIR [--prefix stage2] [--show Shirt,Body_base] [--margin 1.35] [--texture color.png]
 
 The .blend is never saved. Avatars face -Y, as Unity-oriented FBX files do after import.
+--texture switches from gray clay to a two-tone cel preview with that image on the focused garment.
+Judge shape in clay and painting in the cel preview; the final look still has to be checked in lilToon.
 """
 import argparse
 import math
@@ -18,13 +20,56 @@ CAMERA_DISTANCE = 5.0
 BACKGROUND_COLOR = (0.8, 0.8, 0.8)
 
 
+TOON_LIGHT = (-0.35, -0.65, 0.68)
+TOON_SHADOW = (0.72, 0.70, 0.88, 1)
+
+
+def toon_material(name, color, texture=None):
+    """Emission only, so the preview does not depend on lights or exposure."""
+    material = bpy.data.materials.new(name)
+    material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    facing = nodes.new("ShaderNodeVectorMath")
+    facing.operation = "DOT_PRODUCT"
+    facing.inputs[1].default_value = Vector(TOON_LIGHT).normalized()
+    links.new(nodes.new("ShaderNodeNewGeometry").outputs["Normal"], facing.inputs[0])
+    ramp = nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position, ramp.color_ramp.elements[0].color = 0.0, TOON_SHADOW
+    ramp.color_ramp.elements[1].position, ramp.color_ramp.elements[1].color = 0.12, (1, 1, 1, 1)
+    links.new(facing.outputs["Value"], ramp.inputs["Fac"])
+    tint = nodes.new("ShaderNodeMix")
+    tint.data_type, tint.blend_type = "RGBA", "MULTIPLY"
+    tint.inputs[0].default_value = 1
+    # Mix nodes carry one socket set per data type; 6 and 7 are the color inputs, output 2 the color.
+    tint.inputs[6].default_value = color
+    if texture:
+        image = nodes.new("ShaderNodeTexImage")
+        image.image = bpy.data.images.load(texture)
+        links.new(image.outputs["Color"], tint.inputs[6])
+    links.new(ramp.outputs["Color"], tint.inputs[7])
+    emission = nodes.new("ShaderNodeEmission")
+    links.new(tint.outputs[2], emission.inputs["Color"])
+    links.new(emission.outputs["Emission"], nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    return material
+
+
+def use_toon(scene, focus, texture):
+    for item in scene.objects:
+        if item.type == "MESH" and not item.hide_render:
+            item.data.materials.clear()
+            item.data.materials.append(toon_material(item.name, item.color, texture if item.name == focus else None))
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.view_settings.view_transform = "Standard"
+
+
 def world_bounds(item):
     corners = [item.matrix_world @ Vector(corner) for corner in item.bound_box]
     return (Vector(min(c[i] for c in corners) for i in range(3)),
             Vector(max(c[i] for c in corners) for i in range(3)))
 
 
-def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tuple(VIEW_ANGLES)):
+def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tuple(VIEW_ANGLES), texture=None):
     scene = bpy.context.scene
     if show:
         for item in scene.objects:
@@ -48,6 +93,11 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tup
     scene.render.image_settings.color_mode = "RGB"
     scene.render.resolution_x = scene.render.resolution_y = resolution
     scene.render.image_settings.file_format = "PNG"
+    if texture:
+        use_toon(scene, focus, texture)
+        for node in scene.world.node_tree.nodes if scene.world.node_tree else ():
+            if node.type == "BACKGROUND":
+                node.inputs["Color"].default_value = (*BACKGROUND_COLOR, 1)
     paths = []
     for name in views:
         degrees = VIEW_ANGLES[name]
@@ -69,6 +119,8 @@ if __name__ == "__main__":
     parser.add_argument("--prefix", default="view")
     parser.add_argument("--show", default="")
     parser.add_argument("--margin", type=float, default=1.35)
+    parser.add_argument("--texture")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     shown = {name for name in options.show.split(",") if name}
-    print("RENDERED", render_views(options.focus, options.out, options.prefix, shown, options.margin))
+    print("RENDERED", render_views(options.focus, options.out, options.prefix, shown, options.margin,
+                                   texture=options.texture))

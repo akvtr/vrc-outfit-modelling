@@ -2,8 +2,12 @@
 // Copy into Assets/Editor of a disposable copy of the avatar's project, then run:
 //   Unity.exe -batchmode -quit -projectPath PROJECT -logFile LOG -executeMethod OutfitCheck.Run
 //     -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx -extra Assets/.../Shorts.fbx
+//     [-texture Assets/.../Color.png]
 //     -body Body_base -keys A,B -keyPrefix TShirt_ -hide X_OFF -disable Bra -outDir DIR
 // Do not pass -nographics: the renders need a GPU. -extra is a preview garment and is not saved.
+// With -texture the outfit gets a cel material: tinted shadows, rim light and an outline in the cloth's own hue.
+// If that file is X_Color.png, the maps beside it from paint_garment.py --maps are used too, and
+// X_FoilMatCap.png, a metal MatCap you supply, is shown where X_Foil.png is white.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -21,8 +25,24 @@ public static class OutfitCheck
 {
     private const float PositionTolerance = 0.0005f;
     private const float AngleTolerance = 0.5f;
-    private const int ImageSize = 900;
+    private const int ImageSize = 1400;
     private const int BothSides = 0;
+    private const int TextureSize = 4096;
+    private const float FullView = 0.42f;
+    private const float CloseView = 0.17f;
+    private const float CloseLift = 0.10f;
+    private const float KnitTiling = 18;
+    private const float KnitStrength = 0.35f;
+    private const string ColorSuffix = "_Color.png";
+    // Starting values close to common VRChat costumes; tune them next to the avatar's own costume.
+    private static readonly Color FirstShadow = new Color(0.72f, 0.62f, 0.84f);
+    private static readonly Color SecondShadow = new Color(0.66f, 0.64f, 0.85f);
+    private static readonly Color RimLight = new Color(0.70f, 0.67f, 0.90f, 0.35f);
+    private static readonly Color OutlineTint = new Color(0.52f, 0.44f, 0.60f);
+    // With a painted shadow texture, the first shadow needs no extra tint.
+    private static readonly Color DeepShadowOverMap = new Color(0.72f, 0.62f, 0.86f);
+    private static readonly Color ShadowEdge = new Color(0.85f, 0.35f, 0.50f);
+    private static readonly Color WarmRim = new Color(1.0f, 0.66f, 0.78f, 0.28f);
     private static readonly List<string> Problems = new List<string>();
 
     private static string Argument(string name, string fallback = "")
@@ -56,7 +76,7 @@ public static class OutfitCheck
         foreach (var name in List("hide")) SetKey(body, name, 100);
 
         var outfitPath = Argument("outfit");
-        var outfit = Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f));
+        var outfit = Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"));
         var cloth = outfit.GetComponentInChildren<SkinnedMeshRenderer>();
         Synchronize(cloth, body, List("keys"), Argument("keyPrefix"));
         PrefabUtility.SaveAsPrefabAsset(outfit, Path.ChangeExtension(outfitPath, ".prefab"));
@@ -84,7 +104,7 @@ public static class OutfitCheck
         else renderer.SetBlendShapeWeight(index, value);
     }
 
-    private static GameObject Dress(GameObject avatar, string path, Color color)
+    private static GameObject Dress(GameObject avatar, string path, Color color, string texture = "")
     {
         var importer = (ModelImporter)AssetImporter.GetAtPath(path);
         var configured = importer.isReadable && !importer.importCameras && !importer.importLights && !importer.importAnimation;
@@ -98,6 +118,7 @@ public static class OutfitCheck
         material.SetInt("_Cull", BothSides);
         // Flat colour hides dents and shape changes.
         material.SetFloat("_UseShadow", 1);
+        if (texture.Length > 0) ApplyCelStyle(material, texture);
         AssetDatabase.CreateAsset(material, Path.ChangeExtension(path, ".mat"));
         foreach (var renderer in outfit.GetComponentsInChildren<SkinnedMeshRenderer>())
             renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => material).ToArray();
@@ -107,6 +128,94 @@ public static class OutfitCheck
         Report("SETUP " + outfit.name + " target '" + merge.mergeTarget.referencePath + "' prefix '" + merge.prefix
                + "' suffix '" + merge.suffix + "'");
         return outfit;
+    }
+
+    private static void ApplyCelStyle(Material material, string path)
+    {
+        var texture = LoadTexture(path, true);
+        material.shader = Shader.Find("Hidden/lilToonOutline");
+        material.color = Color.white;
+        material.SetTexture("_MainTex", texture);
+        material.SetColor("_ShadowColor", FirstShadow);
+        material.SetColor("_Shadow2ndColor", SecondShadow);
+        material.SetFloat("_ShadowStrength", 0.5f);
+        material.SetFloat("_ShadowBorder", 0.45f);
+        material.SetFloat("_ShadowBlur", 0.12f);
+        material.SetFloat("_Shadow2ndBorder", 0.15f);
+        material.SetFloat("_Shadow2ndBlur", 0.2f);
+        material.SetFloat("_UseRim", 1);
+        material.SetColor("_RimColor", RimLight);
+        material.SetFloat("_RimBorder", 0.45f);
+        material.SetFloat("_RimBlur", 0.2f);
+        material.SetFloat("_RimFresnelPower", 4);
+        material.SetFloat("_RimShadowMask", 0.5f);
+        material.SetTexture("_OutlineTex", texture);
+        material.SetColor("_OutlineColor", OutlineTint);
+        material.SetFloat("_OutlineWidth", 0.06f);
+        material.SetFloat("_OutlineFixWidth", 0.3f);
+        if (path.EndsWith(ColorSuffix)) ApplyMaps(material, path.Substring(0, path.Length - ColorSuffix.Length));
+    }
+
+    private static Texture2D LoadTexture(string path, bool isColor, bool isNormal = false)
+    {
+        var importer = AssetImporter.GetAtPath(path) as TextureImporter;
+        if (importer == null) return null;
+        importer.textureType = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
+        importer.sRGBTexture = isColor;
+        importer.maxTextureSize = TextureSize;
+        // VRChat rejects avatars whose mipmapped textures do not stream.
+        importer.mipmapEnabled = importer.streamingMipmaps = true;
+        importer.textureCompression = TextureImporterCompression.CompressedHQ;
+        // Large textures compress slowly; this skips files whose content and settings are unchanged.
+        AssetDatabase.WriteImportSettingsIfDirty(path);
+        AssetDatabase.ImportAsset(path);
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+    }
+
+    private static void ApplyMaps(Material material, string stem)
+    {
+        var normal = LoadTexture(stem + "_Normal.png", false, true);
+        if (normal != null)
+        {
+            material.SetFloat("_UseBumpMap", 1);
+            material.SetTexture("_BumpMap", normal);
+        }
+        var knit = LoadTexture(stem + "_Knit.png", false, true);
+        if (knit != null)
+        {
+            material.SetFloat("_UseBump2ndMap", 1);
+            material.SetTexture("_Bump2ndMap", knit);
+            material.SetTextureScale("_Bump2ndMap", Vector2.one * KnitTiling);
+            material.SetFloat("_Bump2ndScale", KnitStrength);
+        }
+        var shadow = LoadTexture(stem + "_ShadowColor.png", true);
+        if (shadow != null)
+        {
+            material.SetTexture("_ShadowColorTex", shadow);
+            material.SetTexture("_Shadow2ndColorTex", shadow);
+            material.SetColor("_ShadowColor", Color.white);
+            material.SetColor("_Shadow2ndColor", DeepShadowOverMap);
+            material.SetColor("_ShadowBorderColor", ShadowEdge);
+            material.SetFloat("_ShadowBorderRange", 0.05f);
+            material.SetFloat("_ShadowStrength", 0.9f);
+            material.SetColor("_RimColor", WarmRim);
+            // A crisp rim draws hard lines along folds in the normal map.
+            material.SetFloat("_RimBlur", 0.55f);
+            material.SetFloat("_RimNormalStrength", 0.4f);
+        }
+        var occlusion = LoadTexture(stem + "_AO.png", false);
+        if (occlusion != null) material.SetTexture("_ShadowBorderMask", occlusion);
+        var foil = LoadTexture(stem + "_Foil.png", false);
+        var metal = LoadTexture(stem + "_FoilMatCap.png", true);
+        if (foil == null || metal == null) return;
+        material.SetFloat("_UseMatCap", 1);
+        material.SetTexture("_MatCapTex", metal);
+        material.SetTexture("_MatCapBlendMask", foil);
+        // Normal blending replaces the printed gold; adding would wash it out to white.
+        material.SetFloat("_MatCapBlendMode", 0);
+        material.SetFloat("_MatCapBlend", 0.9f);
+        material.SetFloat("_MatCapMainStrength", 0.12f);
+        material.SetFloat("_MatCapShadowMask", 0.25f);
     }
 
     // Modular Avatar's editor assembly is not auto-referenced, so scripts in Assets/Editor cannot name it.
@@ -189,7 +298,7 @@ public static class OutfitCheck
         RenderSettings.ambientLight = Color.gray;
         var camera = new GameObject("Camera").AddComponent<Camera>();
         camera.orthographic = true;
-        camera.orthographicSize = 0.42f;
+        camera.orthographicSize = FullView;
         camera.nearClipPlane = 0.01f;
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color(0.8f, 0.8f, 0.8f);
@@ -254,6 +363,13 @@ public static class OutfitCheck
         foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
         poses["arms_down"]();
         Shoot("arms_down_side", 90);
+        camera.orthographicSize = CloseView;
+        center += Vector3.up * CloseLift;
+        Shoot("close_front", 15);
+        Shoot("close_quarter", -40);
+        Shoot("close_back", 180);
+        center -= Vector3.up * CloseLift;
+        camera.orthographicSize = FullView;
         foreach (var key in List("keys"))
         {
             SetKey(body, key, 100);
