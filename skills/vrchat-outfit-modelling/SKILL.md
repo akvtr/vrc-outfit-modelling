@@ -209,4 +209,4 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 | `scripts/export_garment.py` | 衣装のFBX書き出しと再import照合 |
 | `scripts/OutfitCheck.cs` | Unityのバッチモードで仮Prefab作成、先頭メッシュの検査と撮影、PhysBoneの簡易確認 |
 
-別の版に `simulate_cloth.py`（段階3-AのClothと腕下げ）、`compare_shape.py`（段階3-Bの表面距離）、`bake_maps.py`（段階4のBake）がある場合は、各ファイルの先頭で対応範囲を確認して使う。複数パーツの一括処理も、各工程で実際に検査された対象をログと照らし合わせる。
+配布版の同梱スクリプトは上の一覧を参照する。別途用意した補助ツールは用途と版を作業記録に残す。複数パーツの一括処理も、各工程で実際に検査された対象をログと照らし合わせる。

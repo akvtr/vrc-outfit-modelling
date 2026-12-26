@@ -4,7 +4,7 @@ VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と
 
 ## 構成
 - `skills/vrchat-outfit-modelling/`: 配布するSkill本体。どの衣装やアバターにも使える内容だけを置く。
-- `~/.claude/skills/vrchat-outfit-modelling/`: 実際に読み込まれるコピー。自動では同期されないので、Skillを直したらREADMEの手順でコピーする。
+- `~/.claude/skills/vrchat-outfit-modelling/`: 実際に読み込まれるコピー。自動では同期されないので、Skillを直したらREADMEの手順で更新する。
 - `work/`: 手元の試作置き場。Gitの対象外。その衣装だけの寸法や形、生成物はここに置き、Skillには入れない。
 
 ## 守ること

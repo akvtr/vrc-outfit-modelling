@@ -46,8 +46,10 @@ Blender MCPは必須ではありません。スクリプトはバックグラウ
 PowerShellで、このリポジトリのルートから実行します。更新するときも同じです。
 
 ```powershell
-Copy-Item -Recurse -Force skills\vrchat-outfit-modelling "$HOME\.claude\skills\"
+.\install.ps1
 ```
+
+`skills/vrchat-outfit-modelling/` の内容を新しいインストール先に配置します。更新時は以前のフォルダを `~/.claude/skill-backups/` に退避し、旧版にだけあったファイルが読み込まれないようにします。別途用意した補助ツールを再利用するときは、退避先から衣装ごとの作業フォルダへ取り出します。
 
 ## 使い方
 
