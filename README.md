@@ -14,7 +14,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 | 5. ウェイト | 素体からウェイトと体型用Shape Keysを写し、揺れる部分は衣装専用ボーンに配分する |
 | 6. 変形確認 | 7種のポーズと体型変更で貫通を測る。垂れる袖などは分けて集計する |
 | 7. 書き出し | FBXを書き出し、再importして照合する。ポリゴン数を必ず報告する |
-| 8. Unity | Modular Avatarのビルド後に独自ボーンを照合し、揺れものは設定済みPrefabをPlay Modeで撮影する |
+| 8. Unity | 必要な依頼で、保存済みPrefabの体型追従・着脱・質感と対象環境別のSDK検証結果を確認する |
 
 フリルや肩・脇のウェイトは手直しが前提です。揺れる衣装では[ボーンとPhysBoneの設定手順](skills/vrchat-outfit-modelling/references/dynamics.md)を参照してください。ボーンの作成とPhysBoneの設定は衣装ごとに行います。
 
@@ -66,7 +66,7 @@ blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vr
 ```
 skills/vrchat-outfit-modelling/
 ├── SKILL.md      # 制作手順
-├── references/   # 面の割り方、UV設計と展開、画像生成、揺れものの設定と検証
+├── references/   # 面の割り方、UV、画像生成、揺れもの、UnityとVRChatでの着用確認
 ├── avatars/      # アバターごとの実測値とひな形
 └── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し
 ```

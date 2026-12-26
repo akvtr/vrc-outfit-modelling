@@ -14,6 +14,9 @@
 // With -texture the outfit gets a cel material: tinted shadows, rim light and an outline in the cloth's own hue.
 // If that file is X_Color.png, the maps beside it from paint_garment.py --maps are used too, and
 // X_FoilMatCap.png, a metal MatCap you supply, is shown where X_Foil.png is white.
+// Treat RESULT ok as a batch check. Automatic sync, shape-key captures and mesh checks target the
+// first renderer. Captures drive both shape keys directly and Play Mode disables the Animator.
+// Check body-driven animation, the saved materials and all renderers using unity-verification.md.
 using System;
 using System.Collections.Generic;
 using System.IO;

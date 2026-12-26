@@ -33,7 +33,7 @@ VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と
 | `skin_garment.py` | `unassigned 0`、`max influences`が4以下 |
 | `check_poses.py` | `poke`が変更前より増えない |
 | `export_garment.py` | `REIMPORT matches`。`REPORT`に三角形数が出る |
-| `OutfitCheck.cs` | `OUTFIT RESULT ok` |
+| `OutfitCheck.cs` | バッチ検査は `OUTFIT RESULT ok` と今回の画像を照合。最終Prefabは[着用確認の手順](skills/vrchat-outfit-modelling/references/unity-verification.md)で確認 |
 
 - 数値が合格でも画像を見る。測定は近似で、見落としがある。
 - `OutfitCheck.cs`は、アバターのUnityプロジェクトを複製した検証用で動かす。そのプロジェクトをUnityで開いたままだと動かない。

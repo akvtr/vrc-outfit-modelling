@@ -31,7 +31,7 @@ description: 既存のVRChatアバターに着せる衣装をBlenderで制作・
 
 - `avatars/<avatar>.md` の測定元・規約・上限を確認する。対象が異なるときは `measure_avatar.py` で再測定する。未登録なら [ひな形](avatars/_template.md)を写し、実測か出典のある値だけを書き、不明点は「未確認」とする。
 - 複製で向き、単位、Rest Pose、Armature、左右のボーン名、体型と素体非表示のShape Keysを確認する。同梱の姿勢検査は正面が−YのTポーズを想定する。異なる場合は複製で軸や姿勢を合わせるか検査を調整し、元の骨格を変えない。
-- `vrchat-avatar-blender-guide` の上限と `inspect_avatar.py` で着替え後のアバター全体を確認する。衣装に残る三角形数を全パーツに配分する。付属衣装は面の使い方、輪郭、影色、線幅の比較対象にする。
+- 対象がPCのみかQuest / Androidなども含むかを記録する。`vrchat-avatar-blender-guide` の `references/limits.md` と `inspect_avatar.py` を使い、対象環境ごとに着用後のアバター全体から衣装に割り当てられる予算を決める。モバイル対応では造形前にMaterialと揺れものの構成まで決め、[Unityでの確認](references/unity-verification.md)に引き継ぐ。付属衣装は面の使い方、輪郭、影色、線幅の比較対象にする。
 - 肩先、胸囲、腰、手首などの基準点を取り、部位ごとに丈・幅・ゆとりの目標と許容差を決める。デザイン画のピクセルをそのまま実寸に換算しない。
 
 ## 2　シルエットを承認する
@@ -172,11 +172,11 @@ description: 既存のVRChatアバターに着せる衣装をBlenderで制作・
 
 ## 8　Unityで着用状態を確認する
 
-1. エディタで開いていない複製プロジェクトで `OutfitCheck.cs` を実行する。FBXからSetup Outfit、Blendshape Sync、Material設定、Prefab作成、ビルド処理と撮影を行う。手設定後の再検証は保存したPrefabを入力にし、上書きを防ぐ。
-2. Blendshape Syncの自動付与、ウェイト・ボーン・三角形数の照合、体型撮影が先頭メッシュだけの環境では、残りのパーツにも必要な同期を設定する。Prefabとビルド後の両方で、全パーツのSkinnedMeshRenderer、各キーの同期、Materialとウェイトを確認する。複数Materialはスロットごとに割り当てる。
-3. パーツごとに色がずれたり視界の端で消えたりする場合は、MA Mesh SettingsでProbe AnchorとBoundsをそろえる。揺れものの可動域まで含める。体型変更で陰影に段差が出たらFBXのBlend Shape Normalsも確認する。
-4. 影を有効にし、付属衣装と並べた全身、真横の体型変更、縫い目とシワの寄りを撮る。開いた服はlilToonのCullを両面にし、内側も見る。各パーツのActiveを切り替え、穴、貫通、残った影を確認する。素体非表示の条件は着用者向けに記録し、必要ならMA Shape Changerに設定する。
-5. 揺れものは[PhysBoneとPlay Mode](references/dynamics.md)まで確認する。**今回の `OUTFIT RESULT ok` と画像の両方**を確かめ、数値、目視結果、残件、未確認の姿勢・環境を分けて報告する。Unityだけで確認した場合、VRChat内の動作は未確認とする。
+着せ付けやUnityでの実地確認が必要な依頼で行う。FBXまでの依頼では段階7の照合結果を渡す。
+
+1. 複製プロジェクトに衣装を着せ、対象環境の最終Materialと、全パーツに必要なMA Blendshape Syncを設定してPrefabを保存する。`OutfitCheck.cs` を使う場合は[簡易検査の範囲](references/unity-verification.md)を確認して使い、手設定後は保存済みPrefabを入力にする。
+2. [UnityとVRChatの着用確認](references/unity-verification.md)に沿って、保存済みPrefabから、素体側の操作に対する全パーツの体型追従、着脱時の素体表示、MaterialとBounds、対象環境ごとのアバター全体のSDK検証結果を確認する。揺れものは[PhysBoneとPlay Mode](references/dynamics.md)も確認する。
+3. 判定、着用画像、検査ログ、残件、未確認の姿勢・環境を記録する。VRChat内で動かす確認が依頼に含まれる場合は、対象環境で実際に着用して確認する。
 
 ## 同梱スクリプト
 
@@ -193,6 +193,6 @@ description: 既存のVRChatアバターに着せる衣装をBlenderで制作・
 | `scripts/skin_garment.py` | ウェイトと体型用Shape Keysの転送 |
 | `scripts/check_poses.py` | ポーズ・体型別の貫通候補、被覆と開口部の確認 |
 | `scripts/export_garment.py` | 衣装のFBX書き出しと再import照合 |
-| `scripts/OutfitCheck.cs` | Unityのバッチモードで着用・ビルド・撮影・Play Mode確認 |
+| `scripts/OutfitCheck.cs` | Unityのバッチモードで仮Prefab作成、先頭メッシュの検査と撮影、PhysBoneの簡易確認 |
 
 別の版に `simulate_cloth.py`（段階3-AのClothと腕下げ）、`compare_shape.py`（段階3-Bの表面距離）、`bake_maps.py`（段階4のBake）がある場合は、各ファイルの先頭で対応範囲を確認して使う。複数パーツの一括処理も、各工程で実際に検査された対象をログと照らし合わせる。

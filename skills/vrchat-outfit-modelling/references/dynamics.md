@@ -31,9 +31,9 @@
 ## 段階7・8　書き出しとPhysBone
 
 1. 再importしたFBXで各列の親子関係とウェイトを確認する。`export_garment.py` はウェイトを持つボーンとその祖先だけを残す。重みのない末端の目印は消えるため、Unityで先端の長さと向きを設定する。
-2. 複製プロジェクトで `OutfitCheck.cs` にFBXと衣装専用の根を渡し、静止検証とPrefab作成を行う。根には重複しない最上位の名前だけを指定する。指定外のボーンは従来どおり照合する。ビルド後の独自ボーン数と、各列のウェイトが残ることを確認する。
+2. Unityでの確認が必要な場合は、複製プロジェクトで衣装Prefabを作り、ビルド後の独自ボーン数と各列のウェイトを確認する。バッチで確認する場合は `OutfitCheck.cs` にFBXと衣装専用の根を渡す。根には重複しない最上位の名前だけを指定する。指定外のボーンは従来どおり照合する。
 3. 生成した衣装Prefabを開き、各根にVRC Phys Boneを1つ設定する。Root Transformをその根に合わせる。枝分かれの支点を固定する場合はMulti-Child TypeのIgnoreを試す。末端まで曲げたい列では、最後の節から布の先までのベクトルを末端のローカル座標でEndpoint Positionに入れる。Gizmosで向きと長さを確認する。列ごとに必要な長さが異なるときは根を分ける。[VRChat公式のPhysBones解説](https://creators.vrchat.com/common-components/physbones/)
 4. Gravityで垂れ方、Pullで戻り方、Springで振れの収まり、Limit Typeと角度で可動域を調整する。一度に1項目ずつ変える。胴・太ももなどに合わせてVRC Phys Bone Colliderを置き、必要な列のCollidersに登録する。衣装Prefab内に収める場合はMA Bone Proxyで追従先を指定する。Radiusとカプセルの長さは実測に合わせ、静止時の押し上げと屈伸時のすり抜けを両方見る。
-5. 設定を保存し、今度は**設定済みPrefab**を入力にPlay Modeで実行する。FBXから作り直すと同名Prefabの手設定が失われる。検証用シーンは複製内だけに残し、配布物に含めない。
-6. 新しい出力先で各根の `OUTFIT PHYSBONE`、`OUTFIT PLAY manager True`、`OUTFIT PLAY done`、`OUTFIT RESULT ok` と今回の撮影画像を照合する。Colliderが0件の列は意図どおりか確認する。ログだけでは揺れ方を判定できない。
+5. 設定を保存し、**設定済みPrefab**でPlay Modeを確認する。バッチで撮影する場合もこのPrefabを入力にする。FBXから作り直すと同名Prefabの手設定が失われる。検証用シーンは複製内だけに残し、配布物に含めない。
+6. バッチで確認した場合は、新しい出力先で各根の `OUTFIT PHYSBONE`、`OUTFIT PLAY manager True`、`OUTFIT PLAY done`、`OUTFIT RESULT ok` と今回の撮影画像を照合する。Colliderが0件の列は意図どおりか確認する。揺れ方は次の姿勢で見る。
 7. 静止、腕下ろし、腕上げ、前ならえ、しゃがみ、ひねり、歩幅を開いた姿、回転中を正面寄り・側面・背面で見る。末端まで動くか、布が体や尻尾を抜けないかを確認する。単発の画像で判断できない振動や戻りはGameビューで連続して確認する。動作に問題があれば設定やウェイトへ戻る。撮影できなかった項目は未確認として残す。
