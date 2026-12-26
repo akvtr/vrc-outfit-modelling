@@ -6,6 +6,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 
 | 段階 | 内容 |
 |---|---|
+| 0. デザイン | 参考資料を検索して原則3案の画像を提示し、ユーザーの選択か再生成を待つ |
 | 1. 準備 | アバターを実測し、作業用の`.blend`を作る |
 | 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
 | 3. 造形 | 厚み、ディテール、UV。人の作る衣装にならって面を割り、トポロジーとポリゴン数を判定する |
@@ -35,7 +36,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 - Modular Avatar 1.18.7、lilToon 2.3.4
 - [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`(Skillから参照します)
 - [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
-- 画像生成ができるCLI(任意。[Antigravity](https://antigravity.google/)の`agy`で確認)。なくても動きますが、絵柄は簡素になります
+- 新規デザインと原画の画像生成にはCodexを優先し、代替にAntigravityの `agy` を使えます。[生成例と画像を用意できない場合の進め方](skills/vrchat-outfit-modelling/references/image-generation.md)を参照してください。
 - 対象アバターのデータ(このリポジトリには含みません)
 
 Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。
