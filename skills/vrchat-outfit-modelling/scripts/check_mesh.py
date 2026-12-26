@@ -2,13 +2,19 @@
 
 blender -b FILE.blend --factory-startup --python-exit-code 1 --python check_mesh.py -- --garment Shirt [--body Body_base]
     [--kind top] [--budget 20600] [--uv-image uv.png] [--tex-size 2048] [--atlas-with Inner Collar]
+    [--uv-slot Shirt 0 --uv-slot Collar 1] [--allow-uv-reuse]
 
 --body lets the avatar block the view into sleeves and hems; without it, cloth under a trim is miscounted
 as turned over. --kind (top, outer, skirt, pants, socks, shoes,
 fitted) picks the density range to compare with. --budget is the triangles this avatar leaves for clothing (see avatars/<avatar>.md).
 --tex-size sets the texture resolution (px) used to report texel density (px/m) and UV island margins (px).
---atlas-with adds sibling garment objects that share the same texture atlas, reporting cross-part overlap,
-bounds, margins, pack efficiency and texel density consistency as an ATLAS verdict and combined --uv-image.
+By default, faces using the same Blender material are checked together. Independent materials get separate
+UV reports and numbered images (e.g. uv_1.png). Use --atlas-with to check multiple objects on one atlas.
+For an atlas using selected slots, repeat --uv-slot OBJECT INDEX for each slot (zero-based). Unambiguous
+objects can omit the option. Slots sharing an atlas can be selected together even if their materials differ.
+--allow-uv-reuse recognizes the optional integer Face attribute uv_reuse (1: stacked copy, optionally mirrored;
+2: stacked copy shifted by +1 in U). Only marked faces in the expected tile are excluded from coverage and
+margin checks. Counts are reported; check that the copies actually sample the intended source islands.
 "TOPOLOGY", "POLYGONS" and "UV" lines give screening verdicts, not proof: edge flow around armholes, joints
 and folds must still be judged in render_views.py --wire, and seam placement and stretch in Blender's UV Grid.
 Quads, poles and long faces are reported but not judged. Good hand-made garments end folds in triangles
@@ -17,6 +23,7 @@ and leave long faces between them, while an even all-quad grid can be the worse 
 import argparse
 import math
 import sys
+from pathlib import Path
 
 import bmesh
 import bpy
@@ -190,7 +197,7 @@ def _segment_distance(a0, a1, b0, b1):
 
 def uv_islands_and_boundaries(mesh, layer, island_offset):
     """Group faces into UV islands (matching Blender's UV Select Linked) and collect island boundary segments."""
-    mesh.faces.ensure_lookup_table()
+    mesh.faces.index_update()
     parent = list(range(len(mesh.faces)))
 
     def find(i):
@@ -306,10 +313,61 @@ def min_island_margin(segments):
     return best if math.isfinite(best) else None
 
 
-def inspect_uv(items, tex_size, uv_image=None):
-    """Inspect UV bounds, overlaps, flips, texel density, margins and pack efficiency across one or more meshes."""
-    layer_names = []
+def material_uv_slots(item):
+    """Group used slots by material so duplicate slots keep sharing their texture space."""
+    groups = {}
+    for index in sorted({face.material_index for face in item.data.polygons}):
+        material = item.material_slots[index].material if index < len(item.material_slots) else None
+        groups.setdefault(material, set()).add(index)
+    return list(groups.values()) or [{0}]
+
+
+def select_uv_slots(items, slot_entries):
+    selections = {}
+    for name, index in slot_entries:
+        selections.setdefault(name, set()).add(index)
+    unknown = selections.keys() - {item.name for item in items}
+    if unknown:
+        raise ValueError("--uv-slot object must be the garment or an atlas peer: " + ", ".join(sorted(unknown)))
     for item in items:
+        groups = material_uv_slots(item)
+        if item.name not in selections:
+            if len(groups) > 1:
+                raise ValueError(f"Select the atlas slots for {item.name!r} with --uv-slot OBJECT INDEX")
+            selections[item.name] = groups[0]
+        if selections[item.name] - set().union(*groups):
+            raise ValueError(f"--uv-slot for {item.name!r} must name a slot used by its faces")
+    return selections
+
+
+def filter_uv_faces(mesh, layer, slots, reuse_layer, reuse_counts):
+    excluded = []
+    for face in mesh.faces:
+        if face.material_index not in slots:
+            excluded.append(face)
+            continue
+        reuse = face[reuse_layer] if reuse_layer is not None else 0
+        if reuse == 0:
+            continue
+        offset = 1 if reuse == 2 else 0
+        if reuse in (1, 2) and all(
+            -UV_BOUNDS_EPS <= loop[layer].uv.x - offset <= 1.0 + UV_BOUNDS_EPS
+            and -UV_BOUNDS_EPS <= loop[layer].uv.y <= 1.0 + UV_BOUNDS_EPS
+            for loop in face.loops
+        ):
+            excluded.append(face)
+            reuse_counts[reuse] += 1
+        else:
+            reuse_counts["invalid"] += 1
+    # Filter before triangulation so margins and face counts are based on the actual sources and markings.
+    if excluded:
+        bmesh.ops.delete(mesh, geom=excluded, context="FACES_ONLY")
+
+
+def inspect_uv(inputs, tex_size, uv_image=None, allow_uv_reuse=False):
+    """Inspect a single texture space across the selected slots of one or more meshes."""
+    layer_names = []
+    for item, _ in inputs:
         for uv_layer in item.data.uv_layers:
             if uv_layer.name not in layer_names:
                 layer_names.append(uv_layer.name)
@@ -325,17 +383,23 @@ def inspect_uv(items, tex_size, uv_image=None):
     cross_island_overlap = False
     all_segments = []
     island_offset = 0
+    reuse_counts = {1: 0, 2: 0, "invalid": 0}
     min_u, max_u, min_v, max_v = float("inf"), float("-inf"), float("inf"), float("-inf")
 
-    for part_idx, item in enumerate(items):
+    for part_idx, (item, slots) in enumerate(inputs):
+        reuse_attr = item.data.attributes.get("uv_reuse") if allow_uv_reuse else None
+        if reuse_attr is not None and (reuse_attr.domain != "FACE" or reuse_attr.data_type != "INT"):
+            return {"uv": "invalid_reuse_attribute", "uv_layers": layer_names, "uv_object": item.name}
         mesh = bmesh.new()
         mesh.from_mesh(item.data)
         mesh.transform(item.matrix_world)
-        bmesh.ops.triangulate(mesh, faces=mesh.faces[:])
         layer = mesh.loops.layers.uv.active
         if layer is None:
             mesh.free()
             return {"uv": "missing", "uv_layers": layer_names}
+        reuse_layer = mesh.faces.layers.int.get("uv_reuse") if reuse_attr is not None else None
+        filter_uv_faces(mesh, layer, slots, reuse_layer, reuse_counts)
+        bmesh.ops.triangulate(mesh, faces=mesh.faces[:])
         island_of_face, segments, island_offset = uv_islands_and_boundaries(mesh, layer, island_offset)
         all_segments.extend(segments)
         for face in mesh.faces:
@@ -393,17 +457,17 @@ def inspect_uv(items, tex_size, uv_image=None):
     if uv_image:
         image = bpy.data.images.new("uv", UV_GRID, UV_GRID)
         shade = np.ones((UV_GRID, UV_GRID, 4), dtype=np.float32)
-        if len(items) == 1:
+        if len(inputs) == 1:
             shade[cover == 1, :3] = ATLAS_COLORS[0]
         else:
-            for part_idx in range(len(items)):
+            for part_idx in range(len(inputs)):
                 shade[(cover == 1) & (owner_part == part_idx), :3] = ATLAS_COLORS[part_idx % len(ATLAS_COLORS)]
         shade[cover > 1, :3] = (1.0, 0.0, 0.0)
         image.pixels.foreach_set(shade.ravel())
         image.filepath_raw, image.file_format = uv_image, "PNG"
         image.save()
 
-    return {
+    stats = {
         "uv_layers": layer_names,
         "uv_islands": island_offset,
         "uv_flipped": int(flipped),
@@ -415,13 +479,24 @@ def inspect_uv(items, tex_size, uv_image=None):
         "uv_min_margin_px": min_margin_px,
         "uv_border_margin_px": border_margin_px,
     }
+    if allow_uv_reuse:
+        stats.update(uv_reuse_faces=reuse_counts[1], uv_bake_offset_faces=reuse_counts[2],
+                     uv_invalid_reuse_faces=reuse_counts["invalid"])
+    return stats
 
 
 def uv_verdict(label, stats, tex_size, check_efficiency=False):
     if stats.get("uv") == "missing":
         print(label, "FIX: missing UV map")
         return
+    if stats.get("uv") == "invalid_reuse_attribute":
+        print(label, f"FIX: uv_reuse must be an integer Face attribute on {stats['uv_object']!r}")
+        return
     reasons = []
+    if stats.get("uv_invalid_reuse_faces"):
+        reasons.append("invalid uv_reuse value or tile")
+    if not stats["uv_islands"]:
+        reasons.append("no source UV islands in this scope")
     if stats["uv_out_of_bounds"]:
         reasons.append("UVs outside 0-1")
     if stats["uv_overlap_pixels"]:
@@ -436,6 +511,8 @@ def uv_verdict(label, stats, tex_size, check_efficiency=False):
         print(label, "FIX: " + ", ".join(reasons))
         return
     notes = []
+    if stats.get("uv_reuse_faces") or stats.get("uv_bake_offset_faces"):
+        notes.append(f"check {stats['uv_reuse_faces']} stacked and {stats['uv_bake_offset_faces']} offset faces manually")
     target_px = TARGET_UV_MARGIN_UV * tex_size
     if stats["uv_min_margin_px"] is not None and stats["uv_min_margin_px"] < target_px:
         notes.append(f"narrow island margin ({stats['uv_min_margin_px']} px; aim {int(target_px)}-{int(target_px * 2)} px)")
@@ -477,8 +554,11 @@ def verdicts(report, face_count, budget, kind):
     print("POLYGONS", triangles, "triangles,", f"{share:.0%} of {budget}:", word)
 
 
-def check(name, uv_image, budget, body=None, kind="top", tex_size=2048, atlas_with=()):
+def check(name, uv_image, budget, body=None, kind="top", tex_size=2048, atlas_with=(),
+          uv_slots=(), allow_uv_reuse=False):
     item = bpy.data.objects[name]
+    peers = [bpy.data.objects[peer] for peer in dict.fromkeys(atlas_with) if peer != name]
+    selections = select_uv_slots([item, *peers], uv_slots) if peers or uv_slots else {}
     mesh = bmesh.new()
     mesh.from_mesh(item.data)
     mesh.transform(item.matrix_world)
@@ -500,16 +580,29 @@ def check(name, uv_image, budget, body=None, kind="top", tex_size=2048, atlas_wi
     mesh.free()
     verdicts(report, face_count, budget, kind)
 
-    peers = [bpy.data.objects[peer] for peer in dict.fromkeys(atlas_with) if peer != name]
-    # When checking a shared atlas, --uv-image draws all parts together so cross-part overlap is visible.
-    uv_report = inspect_uv([item], tex_size, uv_image=None if peers else uv_image)
-    report.update(uv_report)
-    uv_verdict("UV", uv_report, tex_size, check_efficiency=not peers)
+    groups = [selections[name]] if selections else material_uv_slots(item)
+    if len(groups) == 1:
+        uv_report = inspect_uv([(item, groups[0])], tex_size, None if peers else uv_image, allow_uv_reuse)
+        report.update(uv_report)
+        uv_verdict("UV", uv_report, tex_size, check_efficiency=not peers)
+    else:
+        uv_atlases = []
+        for index, slots in enumerate(groups, 1):
+            image = None
+            if uv_image:
+                path = Path(uv_image)
+                image = str(path.with_name(f"{path.stem}_{index}{path.suffix}"))
+            print("UV_SCOPE", "slots", sorted(slots), f"image {image}" if image else "")
+            uv_report = inspect_uv([(item, slots)], tex_size, image, allow_uv_reuse)
+            uv_verdict("UV", uv_report, tex_size, check_efficiency=True)
+            uv_atlases.append({"slots": sorted(slots), **uv_report})
+        report["uv_atlases"] = uv_atlases
 
     atlas_report = None
     if peers:
-        atlas_items = [item, *peers]
-        atlas_report = inspect_uv(atlas_items, tex_size, uv_image=uv_image)
+        atlas_inputs = [(obj, selections[obj.name]) for obj in [item, *peers]]
+        print("ATLAS_SCOPE", {obj.name: sorted(slots) for obj, slots in atlas_inputs})
+        atlas_report = inspect_uv(atlas_inputs, tex_size, uv_image, allow_uv_reuse)
         uv_verdict("ATLAS", atlas_report, tex_size, check_efficiency=True)
     return report, atlas_report
 
@@ -523,10 +616,16 @@ if __name__ == "__main__":
     parser.add_argument("--kind", choices=DENSITY_RANGE, default="top")
     parser.add_argument("--tex-size", type=int, default=2048)
     parser.add_argument("--atlas-with", nargs="+", default=[])
+    parser.add_argument("--uv-slot", nargs=2, action="append", default=[], metavar=("OBJECT", "INDEX"))
+    parser.add_argument("--allow-uv-reuse", action="store_true")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     skin = bpy.data.objects[options.body] if options.body else None
+    try:
+        slots = [(name, int(index)) for name, index in options.uv_slot]
+    except ValueError:
+        parser.error("--uv-slot INDEX must be a zero-based integer")
     report, atlas_report = check(options.garment, options.uv_image, options.budget, skin, options.kind,
-                                 options.tex_size, options.atlas_with)
+                                 options.tex_size, options.atlas_with, slots, options.allow_uv_reuse)
     for key, value in report.items():
         print("CHECK", key, value)
     if atlas_report is not None:
