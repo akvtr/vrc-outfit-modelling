@@ -4,6 +4,12 @@
 //     -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx -extra Assets/.../Shorts.fbx
 //     [-texture Assets/.../Color.png]
 //     -body Body_base -keys A,B -keyPrefix TShirt_ -hide X_OFF -disable Bra -outDir DIR
+//     [-ownRoots CapeRoot,SkirtRoot] [-play 1]
+// -ownRoots names unique, disjoint garment-only subtrees under Merge Armature.
+// First use the FBX to create the prefab. Add PhysBones and colliders to the prefab, then
+// pass that .prefab as -outfit to test the saved setup without recreating materials or sync.
+// With -play 1 omit -quit. Each declared root must drive a PhysBone. The processed scene
+// stays in the disposable project's Assets folder. Inspect play_*.png even on success.
 // Do not pass -nographics: the renders need a GPU. -extra is a preview garment and is not saved.
 // With -texture the outfit gets a cel material: tinted shadows, rim light and an outline in the cloth's own hue.
 // If that file is X_Color.png, the maps beside it from paint_garment.py --maps are used too, and
@@ -19,6 +25,8 @@ using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Dynamics.PhysBone.Components;
+using VRC.Dynamics;
 using Object = UnityEngine.Object;
 
 public static class OutfitCheck
@@ -65,6 +73,10 @@ public static class OutfitCheck
 
     public static void Run()
     {
+        Problems.Clear();
+        var play = Argument("play") == "1";
+        if (play && Environment.GetCommandLineArgs().Contains("-quit"))
+            throw new ArgumentException("Remove -quit so Play Mode can finish");
         var outDir = Argument("outDir");
         Directory.CreateDirectory(outDir);
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -76,12 +88,18 @@ public static class OutfitCheck
         foreach (var name in List("hide")) SetKey(body, name, 100);
 
         var outfitPath = Argument("outfit");
-        var outfit = Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"));
+        var prefab = outfitPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase);
+        var outfit = prefab
+            ? (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(outfitPath), avatar.transform)
+            : Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"));
         var cloth = outfit.GetComponentInChildren<SkinnedMeshRenderer>();
-        Synchronize(cloth, body, List("keys"), Argument("keyPrefix"));
-        PrefabUtility.SaveAsPrefabAsset(outfit, Path.ChangeExtension(outfitPath, ".prefab"));
+        if (!prefab)
+        {
+            Synchronize(cloth, body, List("keys"), Argument("keyPrefix"));
+            PrefabUtility.SaveAsPrefabAsset(outfit, Path.ChangeExtension(outfitPath, ".prefab"));
+        }
         foreach (var path in List("extra")) Dress(avatar, path, new Color(0.12f, 0.12f, 0.14f));
-        CompareBones(avatar, outfit);
+        var ownBones = CompareBones(outfit, cloth);
 
         var clothName = cloth.name;
         // The build step refuses prefab instances; a clone has none.
@@ -92,7 +110,21 @@ public static class OutfitCheck
         var built = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(r => r.name == clothName);
         body = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(r => r.name == Argument("body"));
         CheckBuilt(avatar, built, body);
+        CheckOwnBones(avatar, built, ownBones, play);
         Render(avatar, built, body, outDir);
+        if (!play || Problems.Count != 0) { Finish(); return; }
+
+        Object.DestroyImmediate(source);
+        avatar.GetComponent<Animator>().enabled = false;
+        var scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/OutfitCheck.unity");
+        if (!EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), scenePath))
+            throw new IOException("Failed to save " + scenePath);
+        SessionState.SetString(PlayKey, clothName);
+        EditorApplication.EnterPlaymode();
+    }
+
+    private static void Finish()
+    {
         Report(Problems.Count == 0 ? "RESULT ok" : "RESULT " + Problems.Count + " problems");
         EditorApplication.Exit(Problems.Count == 0 ? 0 : 2);
     }
@@ -237,14 +269,40 @@ public static class OutfitCheck
         }
     }
 
-    private static void CompareBones(GameObject avatar, GameObject outfit)
+    private static HashSet<Transform> WeightedBones(SkinnedMeshRenderer cloth)
+    {
+        var bones = cloth.bones;
+        return cloth.sharedMesh.boneWeights.SelectMany(w => new[]
+            { (w.boneIndex0, w.weight0), (w.boneIndex1, w.weight1), (w.boneIndex2, w.weight2), (w.boneIndex3, w.weight3) })
+            .Where(pair => pair.Item2 > 0).Select(pair => bones[pair.Item1]).Where(t => t != null).ToHashSet();
+    }
+
+    private static Dictionary<string, bool> CompareBones(GameObject outfit, SkinnedMeshRenderer cloth)
     {
         var merge = outfit.GetComponentInChildren<ModularAvatarMergeArmature>();
+        if (merge == null) throw new Exception("Outfit requires Merge Armature");
         var target = merge.mergeTarget.Get(merge).transform;
         var targets = target.GetComponentsInChildren<Transform>(true).GroupBy(t => t.name).ToDictionary(g => g.Key, g => g.First());
-        float distance = 0, angle = 0;
-        foreach (var bone in merge.transform.GetComponentsInChildren<Transform>(true).Where(t => t != merge.transform))
+        var bones = merge.transform.GetComponentsInChildren<Transform>(true).Where(t => t != merge.transform).ToArray();
+        var own = new Dictionary<string, bool>();
+        var weighted = WeightedBones(cloth);
+        foreach (var name in List("ownRoots"))
         {
+            var roots = bones.Where(t => t.name == name).ToArray();
+            if (roots.Length != 1) { Problem("expected one outfit root " + name); continue; }
+            var chain = roots[0].GetComponentsInChildren<Transform>(true);
+            if (!chain.Any(weighted.Contains)) Problem("no garment weights under " + name);
+            foreach (var bone in chain)
+            {
+                if (targets.ContainsKey(bone.name) || bones.Count(t => t.name == bone.name) != 1 || own.ContainsKey(bone.name))
+                    Problem("ambiguous garment bone " + bone.name);
+                else own.Add(bone.name, weighted.Contains(bone));
+            }
+        }
+        float distance = 0, angle = 0;
+        foreach (var bone in bones)
+        {
+            if (own.ContainsKey(bone.name)) continue;
             if (!targets.TryGetValue(bone.name, out var original))
             {
                 Problem("no avatar bone named " + bone.name);
@@ -257,16 +315,51 @@ public static class OutfitCheck
                + " scale outfit " + merge.transform.lossyScale + " avatar " + target.lossyScale);
         if (distance > PositionTolerance) Problem("outfit bones are displaced");
         if (angle > AngleTolerance) Report("NOTE bone rotations differ; skinning is still checked by the renders");
+        return own;
+    }
+
+    // Merge Armature can append a GUID to the root of a retained subtree.
+    private static string BoneName(Transform bone)
+    {
+        var i = bone.name.LastIndexOf('$');
+        return i >= 0 && Guid.TryParse(bone.name.Substring(i + 1), out _) ? bone.name.Substring(0, i) : bone.name;
+    }
+
+    private static void CheckOwnBones(GameObject avatar, SkinnedMeshRenderer cloth, Dictionary<string, bool> own, bool play)
+    {
+        var built = avatar.GetComponentsInChildren<Transform>(true).ToLookup(BoneName);
+        var weighted = WeightedBones(cloth);
+        var physics = avatar.GetComponentsInChildren<VRCPhysBone>(true);
+        var roots = List("ownRoots");
+        foreach (var expected in own)
+        {
+            var matches = built[expected.Key].ToArray();
+            if (matches.Length != 1) { Problem("missing or ambiguous built bone " + expected.Key); continue; }
+            var bone = matches[0];
+            if (expected.Value && !weighted.Contains(bone)) Problem("lost weights on " + expected.Key);
+            if (!play || !roots.Contains(expected.Key)) continue;
+            var components = physics.Where(p => (p.rootTransform != null ? p.rootTransform : p.transform) == bone).ToArray();
+            if (components.Length != 1 || !components[0].isActiveAndEnabled)
+            {
+                Problem("expected one enabled PhysBone at " + expected.Key);
+                continue;
+            }
+            var pb = components[0];
+            if (pb.endpointPosition == Vector3.zero &&
+                bone.GetComponentsInChildren<Transform>(true).Any(t => t.childCount == 0 && weighted.Contains(t)))
+                Problem("weighted leaf needs Endpoint Position or a tip bone under " + expected.Key);
+            if (pb.colliders.Any(c => c == null || !c.isActiveAndEnabled || !c.transform.IsChildOf(avatar.transform)))
+                Problem("missing, inactive or external collider at " + expected.Key);
+            Report("PHYSBONE " + expected.Key + " endpoint " + pb.endpointPosition + " colliders " + pb.colliders.Count);
+        }
+        Report("BUILT garment-only transforms " + own.Count);
     }
 
     private static void CheckBuilt(GameObject avatar, SkinnedMeshRenderer cloth, SkinnedMeshRenderer body)
     {
         if (cloth.bones.Any(bone => bone == null)) Problem("the built garment has missing bones");
         var bodyBones = new HashSet<Transform>(body.bones.Where(bone => bone != null));
-        var weights = cloth.sharedMesh.boneWeights;
-        var used = weights.SelectMany(w => new[]
-            { (w.boneIndex0, w.weight0), (w.boneIndex1, w.weight1), (w.boneIndex2, w.weight2), (w.boneIndex3, w.weight3) })
-            .Where(pair => pair.Item2 > 0).Select(pair => cloth.bones[pair.Item1]).Distinct().ToArray();
+        var used = WeightedBones(cloth).ToArray();
         var separate = used.Where(bone => !bodyBones.Contains(bone)).Select(bone => bone.name).ToArray();
         Report("BUILT bones in use " + used.Length + " not shared with the body: " + string.Join(", ", separate));
         Report("BUILT triangles " + cloth.sharedMesh.triangles.Length / 3 + " bounds " + cloth.bounds.size);
@@ -280,7 +373,28 @@ public static class OutfitCheck
         Report("BUILT animated garment properties: " + string.Join(", ", animated));
     }
 
-    private static void Render(GameObject avatar, SkinnedMeshRenderer cloth, SkinnedMeshRenderer body, string outDir)
+    private const string PlayKey = "OutfitCheck.PlayCloth";
+
+    // Register on each script load so projects with or without Domain Reload use the same callback.
+    [InitializeOnLoadMethod]
+    private static void RegisterPlayCheck() => EditorApplication.playModeStateChanged += state =>
+    {
+        var name = SessionState.GetString(PlayKey, "");
+        if (name.Length == 0 || state != PlayModeStateChange.EnteredPlayMode) return;
+        SessionState.EraseString(PlayKey);
+        try
+        {
+            var avatar = Object.FindObjectsOfType<VRCAvatarDescriptor>().Single(d => d.isActiveAndEnabled).gameObject;
+            var cloth = avatar.GetComponentsInChildren<SkinnedMeshRenderer>().Single(r => r.name == name);
+            Time.captureFramerate = 60;
+            Report("PLAY manager " + (PhysBoneManager.Inst != null));
+            if (PhysBoneManager.Inst == null) throw new Exception("PhysBone manager unavailable");
+            Render(avatar, cloth, null, Argument("outDir"), true);
+        }
+        catch (Exception ex) { Problem(ex.ToString()); Finish(); }
+    };
+
+    private static void Render(GameObject avatar, SkinnedMeshRenderer cloth, SkinnedMeshRenderer body, string outDir, bool play = false)
     {
         var animator = avatar.GetComponent<Animator>();
         var bones = Enum.GetValues(typeof(HumanBodyBones)).Cast<HumanBodyBones>().Where(b => b != HumanBodyBones.LastBone)
@@ -297,6 +411,7 @@ public static class OutfitCheck
         RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
         RenderSettings.ambientLight = Color.gray;
         var camera = new GameObject("Camera").AddComponent<Camera>();
+        camera.enabled = false;
         camera.orthographic = true;
         camera.orthographicSize = FullView;
         camera.nearClipPlane = 0.01f;
@@ -305,8 +420,11 @@ public static class OutfitCheck
         var center = cloth.bounds.center;
 
         // (bone, world axis, degrees); the avatar stands in T-pose facing +Z, its left arm along -X.
-        void Turn(HumanBodyBones bone, Vector3 axis, float degrees) =>
-            bones[bone].rotation = Quaternion.AngleAxis(degrees, axis) * bones[bone].rotation;
+        float amount = 1;
+        void Turn(HumanBodyBones bone, Vector3 axis, float degrees)
+        {
+            if (bones.TryGetValue(bone, out var t)) t.rotation = Quaternion.AngleAxis(degrees * amount, axis) * t.rotation;
+        }
         void Pair(HumanBodyBones left, HumanBodyBones right, Vector3 axis, float degrees, float mirror)
         {
             Turn(left, axis, degrees);
@@ -349,8 +467,77 @@ public static class OutfitCheck
             RenderTexture.active = target;
             var image = new Texture2D(ImageSize, ImageSize, TextureFormat.RGB24, false);
             image.ReadPixels(new Rect(0, 0, ImageSize, ImageSize), 0, 0);
-            File.WriteAllBytes(Path.Combine(outDir, "unity_" + label + ".png"), image.EncodeToPNG());
+            File.WriteAllBytes(Path.Combine(outDir, (play ? "play_" : "unity_") + label + ".png"), image.EncodeToPNG());
             RenderTexture.active = null;
+            camera.targetTexture = null;
+            target.Release();
+            Object.DestroyImmediate(target);
+            Object.DestroyImmediate(image);
+        }
+
+        if (play)
+        {
+            poses["walk"] = () =>
+            {
+                Turn(HumanBodyBones.LeftUpperLeg, Vector3.right, -35);
+                Turn(HumanBodyBones.RightUpperLeg, Vector3.right, 25);
+                Turn(HumanBodyBones.LeftLowerLeg, Vector3.right, 15);
+                Turn(HumanBodyBones.RightLowerLeg, Vector3.right, 30);
+                Arms(Vector3.forward, 6, 56);
+            };
+            poses["spin"] = () => Arms(Vector3.forward, 5, 45);
+            var sequence = poses.ToArray();
+            var height = bones[HumanBodyBones.Head].position.y;
+            // Leave room above the head for raised sleeves and below the hips for long hems.
+            center = Vector3.up * height * 0.70f;
+            camera.orthographicSize = height * 0.82f;
+            int index = 0, frame = 0, last = -1;
+            const int settleFrames = 110;
+            // This optional toolbar extension dereferences a missing window in batch mode,
+            // aborting the entire update list before the capture callback can run.
+            if (Application.isBatchMode && EditorApplication.update != null)
+                foreach (var callback in EditorApplication.update.GetInvocationList())
+                    if (callback.Method.DeclaringType?.FullName == "jp.lilxyzw.editortoolbox.ToolbarExtension"
+                        && callback.Method.Name == "GetVisualElements")
+                    {
+                        Report("PLAY skipping window-only toolbar callback in batch mode");
+                        EditorApplication.update -= (EditorApplication.CallbackFunction)callback;
+                    }
+            EditorApplication.update += Step;
+            void Step()
+            {
+                if (last == Time.frameCount) return;
+                last = Time.frameCount;
+                try
+                {
+                    var pose = sequence[index];
+                    if (frame == settleFrames)
+                    {
+                        Shoot(pose.Key + "_front", 25);
+                        Shoot(pose.Key + "_back", 180);
+                        Shoot(pose.Key + "_side", 90);
+                        frame = 0;
+                        if (++index == sequence.Length)
+                        {
+                            EditorApplication.update -= Step;
+                            Report("PLAY done");
+                            Finish();
+                            return;
+                        }
+                        pose = sequence[index];
+                    }
+                    foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
+                    avatar.transform.rotation = Quaternion.identity;
+                    amount = Mathf.Clamp01(frame / 30f);
+                    pose.Value();
+                    // Capture during the turn so inertia is visible even after the arms settle.
+                    if (pose.Key == "spin")
+                        avatar.transform.rotation = Quaternion.AngleAxis((frame + 1 - settleFrames) * 6f, Vector3.up);
+                    frame++;
+                }
+                catch (Exception ex) { EditorApplication.update -= Step; Problem(ex.ToString()); Finish(); }
+            }
+            return;
         }
 
         foreach (var pose in poses)
@@ -372,12 +559,20 @@ public static class OutfitCheck
         camera.orthographicSize = FullView;
         foreach (var key in List("keys"))
         {
+            var bodyIndex = body.sharedMesh.GetBlendShapeIndex(key);
+            var clothIndex = cloth.sharedMesh.GetBlendShapeIndex(Argument("keyPrefix") + key);
+            var bodyRest = bodyIndex < 0 ? 0 : body.GetBlendShapeWeight(bodyIndex);
+            var clothRest = clothIndex < 0 ? 0 : cloth.GetBlendShapeWeight(clothIndex);
             SetKey(body, key, 100);
             SetKey(cloth, Argument("keyPrefix") + key, 100);
             Shoot(key + "_front", 30);
             Shoot(key + "_side", 90);
-            SetKey(body, key, 0);
-            SetKey(cloth, Argument("keyPrefix") + key, 0);
+            SetKey(body, key, bodyRest);
+            SetKey(cloth, Argument("keyPrefix") + key, clothRest);
         }
+        // The saved scene must start in the original pose to avoid applying angles twice.
+        foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
+        Object.DestroyImmediate(camera.gameObject);
+        Object.DestroyImmediate(light.gameObject);
     }
 }

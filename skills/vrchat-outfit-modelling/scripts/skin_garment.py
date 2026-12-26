@@ -2,9 +2,14 @@
 
 blender -b details.blend --factory-startup --python-exit-code 1 --python skin_garment.py -- \
     --body Body_base --garment Shirt --keys Breasts_big,Waist_slim --out skinned.blend \
-    [--prefix Shirt_] [--exclude-bones Hair_,Skirt_] [--weight-steps 3] [--key-steps 12]
+    [--prefix Shirt_] [--exclude-bones Hair_,Skirt_] [--weight-steps 3] [--key-steps 12] \
+    [--preserve-bones Swing_,Ribbon_]
 
 Run at Rest Pose with all body Shape Keys at 0.
+--preserve-bones: comma-separated prefixes of hand-painted garment groups on
+the body's working armature. Keep their exact weights, filling the remaining
+weight and influence slots from the body. Other groups are replaced.
+For an already bound garment with Shape Keys, omit --keys to keep those keys.
 """
 import argparse
 import sys
@@ -59,11 +64,40 @@ def signed_distance(tree, point):
     return offset.dot(normal), normal, offset.length
 
 
-def copy_weights(body, garment, samples, links, excluded, steps):
+def reserved_weights(garment, armature, prefixes):
+    """Reserve both weight and slots so even small painted influences survive pruning."""
+    kept = {g.index: g.name for g in garment.vertex_groups if g.name.startswith(prefixes)}
+    for prefix in prefixes:
+        if not any(name.startswith(prefix) for name in kept.values()):
+            raise ValueError(f"No garment group matches --preserve-bones prefix {prefix!r}")
+    for name in kept.values():
+        bone = armature.data.bones.get(name)
+        if not bone or not bone.use_deform:
+            raise ValueError(f"Preserved group {name!r} has no deform bone on {armature.name}")
+
+    remaining = np.ones(len(garment.data.vertices))
+    slots = np.full(len(remaining), MAX_INFLUENCES)
+    for vertex in garment.data.vertices:
+        i = vertex.index
+        for group in vertex.groups:
+            if group.group in kept and group.weight > 0:
+                remaining[i] -= group.weight
+                slots[i] -= 1
+        # Float32 sums near one must not generate an extra tiny bone.
+        if abs(remaining[i]) < 1e-6:
+            remaining[i] = 0
+        if remaining[i] < 0 or slots[i] < 0 or (slots[i] == 0 and remaining[i] > 0):
+            raise ValueError(f"Invalid preserved weights at vertex {i}: "
+                             f"sum {1 - remaining[i]}, influences {MAX_INFLUENCES - slots[i]}")
+    return set(kept.values()), remaining, slots
+
+
+def copy_weights(body, garment, samples, links, excluded, steps, preserved):
     armature = body.find_armature()
+    kept, remaining, slots = reserved_weights(garment, armature, preserved)
     names = [g.name for g in body.vertex_groups
              if g.name in armature.data.bones and armature.data.bones[g.name].use_deform
-             and not g.name.startswith(excluded)]
+             and g.name not in kept and not g.name.startswith(excluded)]
     column = {body.vertex_groups[name].index: i for i, name in enumerate(names)}
     source = np.zeros((len(body.data.vertices), len(names)))
     for vertex in body.data.vertices:
@@ -72,14 +106,22 @@ def copy_weights(body, garment, samples, links, excluded, steps):
                 source[vertex.index, column[group.group]] = group.weight
     weights = np.array([np.average(source[list(c)], axis=0, weights=f) for c, f in samples])
     weights = diffuse(weights, links, steps)
-    order = np.argsort(weights, axis=1)[:, :-MAX_INFLUENCES]
-    np.put_along_axis(weights, order, 0, axis=1)
+    order = np.argsort(weights, axis=1)[:, ::-1]
+    np.put_along_axis(weights, order[:, MAX_INFLUENCES:], 0, axis=1)
+    for rank in range(min(MAX_INFLUENCES, len(names))):
+        full = slots <= rank
+        weights[full, order[full, rank]] = 0
     weights[weights < MIN_WEIGHT] = 0
-    total = weights.sum(axis=1, keepdims=True)
-    if (total == 0).any():
-        raise RuntimeError(f"{int((total == 0).sum())} vertices found no body weights")
-    weights /= total
-    garment.vertex_groups.clear()
+    total = weights.sum(axis=1)
+    missing = (total == 0) & (remaining > 0)
+    if missing.any():
+        raise RuntimeError(f"{int(missing.sum())} vertices found no body weights")
+    weights *= (remaining / np.where(total > 0, total, 1))[:, None]
+    for group in reversed(list(garment.vertex_groups)):
+        if group.name not in kept:
+            garment.vertex_groups.remove(group)
+    if kept:
+        print("PRESERVED groups", sorted(kept), "vertices", int((slots < MAX_INFLUENCES).sum()))
     for i, name in enumerate(names):
         used = np.nonzero(weights[:, i])[0]
         if len(used):
@@ -117,11 +159,24 @@ def main():
     parser.add_argument("--keys", default="")
     parser.add_argument("--prefix", default="")
     parser.add_argument("--exclude-bones", default="")
+    parser.add_argument("--preserve-bones")
     parser.add_argument("--weight-steps", type=int, default=3)
     parser.add_argument("--key-steps", type=int, default=12)
     parser.add_argument("--out", required=True)
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     body, garment = bpy.data.objects[options.body], bpy.data.objects[options.garment]
+    preserved = ()
+    if options.preserve_bones is not None:
+        preserved = tuple(p.strip() for p in options.preserve_bones.split(","))
+        if not all(preserved):
+            parser.error("--preserve-bones needs non-empty prefixes")
+        if garment.find_armature() not in (None, body.find_armature()):
+            parser.error("Painted garment and body must use the same working armature")
+    if garment.data.shape_keys:
+        if options.keys:
+            parser.error("Garment already has Shape Keys; omit --keys for weight transfer only")
+        if garment.find_armature() != body.find_armature() or garment.matrix_world != body.matrix_world:
+            parser.error("Weight-only transfer with Shape Keys requires the body's binding and mesh space")
     to_world = np.array(body.matrix_world)
     polygons = [tuple(p.vertices) for p in body.data.polygons]
 
@@ -140,7 +195,7 @@ def main():
     samples = sample_body(tree, body_points, polygons, rest)
     rest_distance = np.array([max(signed_distance(tree, p)[0], 0) for p in rest])
     excluded = tuple(p for p in options.exclude_bones.split(",") if p) or ("\0",)
-    armature = copy_weights(body, garment, samples, links, excluded, options.weight_steps)
+    armature = copy_weights(body, garment, samples, links, excluded, options.weight_steps, preserved)
 
     # Store the garment in the same space as the avatar's own meshes.
     inverse = np.linalg.inv(to_world)
@@ -148,12 +203,13 @@ def main():
     def local(points):
         return points @ inverse[:3, :3].T + inverse[:3, 3]
 
-    garment.data.vertices.foreach_set("co", local(rest).ravel())
-    garment.parent = armature
-    garment.matrix_parent_inverse = body.matrix_parent_inverse
-    garment.matrix_basis = body.matrix_basis
-    garment.modifiers.clear()
-    garment.modifiers.new("Armature", "ARMATURE").object = armature
+    if not garment.data.shape_keys:
+        garment.data.vertices.foreach_set("co", local(rest).ravel())
+        garment.parent = armature
+        garment.matrix_parent_inverse = body.matrix_parent_inverse
+        garment.matrix_basis = body.matrix_basis
+        garment.modifiers.clear()
+        garment.modifiers.new("Armature", "ARMATURE").object = armature
     names = [n for n in options.keys.split(",") if n]
     if names:
         garment.shape_key_add(name="Basis", from_mix=False)

@@ -11,18 +11,18 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 | 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
 | 3. 造形 | 厚み、ディテール、UV。人の作る衣装にならって面を割り、トポロジーとポリゴン数を判定する |
 | 4. シワと質感 | シワを設計し、形と描き影に反映する。絵柄は画像生成モデルに描かせ、lilToonのMaterialを組む |
-| 5. ウェイト | 素体からウェイトと体型用Shape Keysを写す |
-| 6. 変形確認 | 7種のポーズと体型変更で貫通を測る |
+| 5. ウェイト | 素体からウェイトと体型用Shape Keysを写し、揺れる部分は衣装専用ボーンに配分する |
+| 6. 変形確認 | 7種のポーズと体型変更で貫通を測る。垂れる袖などは分けて集計する |
 | 7. 書き出し | FBXを書き出し、再importして照合する。ポリゴン数を必ず報告する |
-| 8. Unity | Modular Avatarで着せ、ビルド処理後の状態を確認する |
+| 8. Unity | Modular Avatarのビルド後に独自ボーンを照合し、揺れものは設定済みPrefabをPlay Modeで撮影する |
 
-フリル、肩や脇のウェイトは手直しが前提です。スカートやコートなど、大きく広がる服ではまだ試していません。
+フリルや肩・脇のウェイトは手直しが前提です。揺れる衣装では[ボーンとPhysBoneの設定手順](skills/vrchat-outfit-modelling/references/dynamics.md)を参照してください。ボーンの作成とPhysBoneの設定は衣装ごとに行います。
 
 ## 対応アバター
 
 | アバター | 対応ファイル | 試作 |
 |---|---|---|
-| プラム -Plum- | [plum.md](skills/vrchat-outfit-modelling/avatars/plum.md) | Tシャツで段階1〜8を確認 |
+| プラム -Plum- | [plum.md](skills/vrchat-outfit-modelling/avatars/plum.md) | Tシャツで段階1〜8、振袖で揺れものの確認を試行。振袖は深いしゃがみと尻尾に貫通が残る |
 
 ほかのアバターは、[_template.md](skills/vrchat-outfit-modelling/avatars/_template.md)を写して実測値を埋めると追加できます。
 
@@ -66,7 +66,7 @@ blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vr
 ```
 skills/vrchat-outfit-modelling/
 ├── SKILL.md      # 制作手順
-├── references/   # 面の割り方、画像生成モデルへの頼み方
+├── references/   # 面の割り方、画像生成、揺れものの設定と検証
 ├── avatars/      # アバターごとの実測値とひな形
 └── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し
 ```
