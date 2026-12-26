@@ -27,7 +27,7 @@ VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と
 | スクリプト | 合格の目安 |
 |---|---|
 | `render_views.py` | 4方向の画像が撮れ、破綻がない |
-| `check_mesh.py` | `TOPOLOGY`、`DENSITY`、`POLYGONS`がok。`self_intersections`、`inconsistent_normals`、`uv_overlap_pixels`が0 |
+| `check_mesh.py` | `TOPOLOGY`、`DENSITY`、`POLYGONS`、`UV`がok。`self_intersections`、`inconsistent_normals`、`uv_overlap_pixels`、`uv_flipped`、`uv_out_of_bounds`が0(共有アトラス時は`ATLAS`もok) |
 | `sculpt_folds.py` | 実行後も`check_mesh.py`の`self_intersections`が0 |
 | `paint_garment.py` | セル調の画像で、縫い線が途切れず、影が縞にならない。`--maps`はUnityの寄り画像でも見る |
 | `skin_garment.py` | `unassigned 0`、`max influences`が4以下 |
