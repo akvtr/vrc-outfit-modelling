@@ -10,6 +10,8 @@ design.json:
   "folds": [{"space": "torso", "points": [[degrees, along], ...], "width": m, "depth": m,
              "side": 1 or -1, "fade": [start, end]}]
   "curves": {"name": {"point": [x,y,z], "normal": [x,y,z], "min": [..], "max": [..]}}
+Instead of "space" and "points", a fold may give "path": [[x,y,z], ...], for a ridge that must run exactly
+along existing edges. That is the better way for a mesh laid out by references/topology.md.
 A point is where a ray from outside, aimed at the axis, meets the cloth; it
 starts "reach" away, which must clear the part itself but no neighbour. Degrees turn from "zero"
 around the axis. "side" picks the steep flank. "curves" are plane cuts, painted as seams later.
@@ -39,7 +41,16 @@ def surface(points, polygons):
     return BVHTree.FromPolygons([Vector(p) for p in points], polygons)
 
 
+def follow(fold, tree):
+    line = smooth_curve(fold["path"])
+    normals = np.array([tree.find_nearest(Vector(p))[1] for p in line])
+    return {"line": line, "normals": normals, "width": fold["width"], "depth": fold["depth"],
+            "side": fold.get("side", 1), "fade": fold.get("fade", [0.35, 0.5])}
+
+
 def trace(fold, spaces, tree):
+    if "path" in fold:
+        return follow(fold, tree)
     space = spaces[fold["space"]]
     origin, axis, zero = (Vector(space[k]) for k in ("origin", "axis", "zero"))
     quarter = axis.cross(zero)
@@ -123,7 +134,7 @@ def main():
     parts = np.array([a.value for a in data.attributes["uv_part"].data])
     shell = [tuple(p.vertices) for p in data.polygons if parts[p.index] in design["shell_parts"]]
     tree = surface(rest, shell)
-    folds = [trace(fold, design["spaces"], tree) for fold in design["folds"]]
+    folds = [trace(fold, design.get("spaces", {}), tree) for fold in design["folds"]]
 
     # Linings and trims move with the cloth they sit on, not along their own normals.
     cloth_normals = shell_normals(rest, shell)
