@@ -1,9 +1,10 @@
 """Render fixed, repeatable orthographic views of a dressed avatar.
 
 blender -b FILE.blend --factory-startup --python-exit-code 1 --python render_views.py -- \
-    --focus Shirt --out DIR [--prefix stage2] [--show Shirt,Body_base] [--margin 1.35] [--texture color.png]
+    --focus Shirt --out DIR [--prefix stage2] [--show Shirt,Body_base] [--margin 1.35] [--texture color.png] [--wire]
 
 The .blend is never saved. Avatars face -Y, as Unity-oriented FBX files do after import.
+--wire draws the edges of the focused garment, to judge its topology.
 --texture switches from gray clay to a two-tone cel preview with that image on the focused garment.
 Judge shape in clay and painting in the cel preview; the final look still has to be checked in lilToon.
 """
@@ -20,6 +21,8 @@ CAMERA_DISTANCE = 5.0
 BACKGROUND_COLOR = (0.8, 0.8, 0.8)
 
 
+WIRE_WIDTH = 0.0004
+WIRE_COLOR = (0.05, 0.05, 0.12, 1)
 TOON_LIGHT = (-0.35, -0.65, 0.68)
 TOON_SHADOW = (0.72, 0.70, 0.88, 1)
 
@@ -54,6 +57,27 @@ def toon_material(name, color, texture=None):
     return material
 
 
+def show_wire(scene, item):
+    """Lines as geometry, so they also render without a viewport."""
+    for shown in scene.objects:
+        if shown.type == "MESH":
+            shown.data.materials.clear()
+            material = bpy.data.materials.new(shown.name)
+            material.diffuse_color = shown.color
+            shown.data.materials.append(material)
+            shown.data.polygons.foreach_set("material_index", [0] * len(shown.data.polygons))
+    line = bpy.data.materials.new("Wire")
+    line.diffuse_color = WIRE_COLOR
+    item.data.materials.append(line)
+    wire = item.modifiers.new("Wire", "WIREFRAME")
+    # The width is in object units, and avatars often carry a 0.01 scale.
+    wire.thickness = WIRE_WIDTH / item.matrix_world.to_scale().x
+    wire.use_replace, wire.use_even_offset, wire.use_boundary = False, False, True
+    # Centered on the surface, lines show on both sides, even where faces are turned over.
+    wire.offset, wire.material_offset = 0, 1
+    scene.display.shading.color_type = "MATERIAL"
+
+
 def use_toon(scene, focus, texture):
     for item in scene.objects:
         if item.type == "MESH" and not item.hide_render:
@@ -69,7 +93,7 @@ def world_bounds(item):
             Vector(max(c[i] for c in corners) for i in range(3)))
 
 
-def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tuple(VIEW_ANGLES), texture=None):
+def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tuple(VIEW_ANGLES), texture=None, wire=False):
     scene = bpy.context.scene
     if show:
         for item in scene.objects:
@@ -93,6 +117,8 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tup
     scene.render.image_settings.color_mode = "RGB"
     scene.render.resolution_x = scene.render.resolution_y = resolution
     scene.render.image_settings.file_format = "PNG"
+    if wire:
+        show_wire(scene, bpy.data.objects[focus])
     if texture:
         use_toon(scene, focus, texture)
         for node in scene.world.node_tree.nodes if scene.world.node_tree else ():
@@ -120,7 +146,8 @@ if __name__ == "__main__":
     parser.add_argument("--show", default="")
     parser.add_argument("--margin", type=float, default=1.35)
     parser.add_argument("--texture")
+    parser.add_argument("--wire", action="store_true")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     shown = {name for name in options.show.split(",") if name}
     print("RENDERED", render_views(options.focus, options.out, options.prefix, shown, options.margin,
-                                   texture=options.texture))
+                                   texture=options.texture, wire=options.wire))

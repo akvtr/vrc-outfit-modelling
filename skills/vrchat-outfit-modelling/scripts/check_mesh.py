@@ -1,18 +1,40 @@
-"""Report garment mesh and UV defects. Nothing is saved.
+"""Report garment mesh, topology, polygon count and UV defects. Nothing is saved.
 
-blender -b FILE.blend --factory-startup --python-exit-code 1 --python check_mesh.py -- --garment Shirt [--uv-image uv.png]
+blender -b FILE.blend --factory-startup --python-exit-code 1 --python check_mesh.py -- --garment Shirt [--body Body_base]
+    [--budget 20600] [--uv-image uv.png]
+
+--body lets the avatar block the view into sleeves and hems; without it, cloth under a trim is miscounted
+as turned over. --budget is the triangles this avatar leaves for clothing (see avatars/<avatar>.md).
+"TOPOLOGY" and "POLYGONS" lines give a verdict. They are screening limits, not proof: whether edge loops
+follow the armholes and other joints has to be judged in the wireframe from render_views.py --wire.
 """
 import argparse
+import math
 import sys
 
 import bmesh
 import bpy
 import numpy as np
+from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 DUPLICATE_DISTANCE = 1e-5
 SLIVER_AREA = 1e-9
 UV_GRID = 1024
+# Screening limits from the garments tried so far; tighten or relax them with more evidence.
+MIN_QUAD_SHARE = 0.95
+MAX_POLE_SHARE = 0.005
+MAX_STRETCHED_SHARE = 0.01
+STRETCHED_RATIO = 4
+MAX_TURNED_SHARE = 0.01
+BAND_TAPER = 1.6
+HIGH_POLE = 6
+# One garment should leave room for the others.
+HEAVY_BUDGET_SHARE = 0.6
+VIEW_RAYS = 48
+VIEW_OFFSET = 1e-4
+OPEN_SHARE = 0.4
+BLOCKED_SHARE = 0.1
 
 
 def self_intersections(mesh):
@@ -23,7 +45,80 @@ def self_intersections(mesh):
     return sum(a < b and not vertices[a] & vertices[b] for a, b in tree.overlap(tree))
 
 
-def check(name, uv_image):
+def turned_over_faces(mesh, body=None):
+    """Faces whose back is what people see, such as a cuff rolled outward. They shade and outline wrongly.
+
+    Neighbours can agree on their direction and still all be turned over, so edge tests miss this.
+    """
+    tree = BVHTree.FromBMesh(mesh)
+    skin = None
+    if body:
+        skin = BVHTree.FromPolygons([body.matrix_world @ v.co for v in body.data.vertices],
+                                    [tuple(p.vertices) for p in body.data.polygons])
+    index = np.arange(VIEW_RAYS) + 0.5
+    polar, turn = np.arccos(1 - 2 * index / VIEW_RAYS), math.pi * (1 + 5**0.5) * index
+    rays = [Vector(r) for r in np.c_[np.cos(turn) * np.sin(polar), np.sin(turn) * np.sin(polar), np.cos(polar)]]
+    found = []
+    for face in mesh.faces:
+        center, seen = face.calc_center_median(), {1: [], -1: []}
+        for ray in rays:
+            side = 1 if ray.dot(face.normal) > 0 else -1
+            start = center + face.normal * side * VIEW_OFFSET
+            blocked = tree.ray_cast(start, ray)[0] or (skin and skin.ray_cast(start, ray)[0])
+            seen[side].append(blocked is None)
+        if np.mean(seen[-1]) > OPEN_SHARE and np.mean(seen[1]) < BLOCKED_SHARE:
+            found.append(face)
+    return found
+
+
+def is_stretched(face):
+    lengths = [max(e.calc_length(), 1e-9) for e in face.edges]
+    if max(lengths) <= STRETCHED_RATIO * min(lengths):
+        return False
+    # A narrow band around a collar or hem is made of clean rectangles and is meant to be thin.
+    return len(lengths) != 4 or any(max(a, b) > BAND_TAPER * min(a, b)
+                                    for a, b in (lengths[::2], lengths[1::2]))
+
+
+def topology(mesh, body):
+    inner = [v for v in mesh.verts if v.link_faces and not v.is_boundary]
+    stretched = sum(is_stretched(face) for face in mesh.faces)
+    return {
+        "quad_share": round(sum(len(f.verts) == 4 for f in mesh.faces) / len(mesh.faces), 3),
+        "faces_over_four_sides": sum(len(f.verts) > 4 for f in mesh.faces),
+        "poles_6_plus": sum(len(v.link_edges) >= HIGH_POLE for v in inner),
+        "stretched_faces": stretched,
+        "turned_over_faces": len(turned_over_faces(mesh, body)),
+        "median_edge_mm": round(float(np.median([e.calc_length() for e in mesh.edges])) * 1000, 1),
+    }
+
+
+def verdicts(report, face_count, vertex_count, budget):
+    reasons = []
+    if report["quad_share"] < MIN_QUAD_SHARE:
+        reasons.append("few quads")
+    if report["faces_over_four_sides"]:
+        reasons.append("faces with more than four sides")
+    if report["poles_6_plus"] > MAX_POLE_SHARE * vertex_count:
+        reasons.append("many poles")
+    if report["stretched_faces"] > MAX_STRETCHED_SHARE * face_count:
+        reasons.append("many stretched faces")
+    if report["turned_over_faces"] > MAX_TURNED_SHARE * face_count:
+        reasons.append("faces show their back")
+    for key in ("edges_over_two_faces", "inconsistent_normals", "self_intersections", "duplicate_vertices", "loose_vertices"):
+        if report[key]:
+            reasons.append(key)
+    print("TOPOLOGY", "ok, now look at the wireframe" if not reasons else "FIX: " + ", ".join(reasons))
+    triangles = report["triangles"]
+    if not budget:
+        print("POLYGONS", triangles, "triangles; no --budget given, so not judged")
+        return
+    share = triangles / budget
+    word = "OVER BUDGET" if share > 1 else "HEAVY for one garment" if share > HEAVY_BUDGET_SHARE else "ok"
+    print("POLYGONS", triangles, "triangles,", f"{share:.0%} of {budget}:", word)
+
+
+def check(name, uv_image, budget, body=None):
     item = bpy.data.objects[name]
     mesh = bmesh.new()
     mesh.from_mesh(item.data)
@@ -39,6 +134,8 @@ def check(name, uv_image):
         "sliver_faces": sum(f.calc_area() < SLIVER_AREA for f in mesh.faces),
         "sharp_folds": sum(e.is_manifold and e.calc_face_angle(0) > 2.6 for e in mesh.edges),
     }
+    report.update(topology(mesh, body))
+    verdicts(report, len(mesh.faces), len(mesh.verts), budget)
     bmesh.ops.triangulate(mesh, faces=mesh.faces[:])
     layer = mesh.loops.layers.uv.active
     if layer is None:
@@ -80,6 +177,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--garment", required=True)
     parser.add_argument("--uv-image")
+    parser.add_argument("--budget", type=int)
+    parser.add_argument("--body")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    for key, value in check(options.garment, options.uv_image).items():
+    skin = bpy.data.objects[options.body] if options.body else None
+    for key, value in check(options.garment, options.uv_image, options.budget, skin).items():
         print("CHECK", key, value)

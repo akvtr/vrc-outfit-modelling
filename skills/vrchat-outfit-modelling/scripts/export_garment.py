@@ -1,7 +1,9 @@
 """Export only the garment and the bones it needs, then re-import the FBX and compare it.
 
 blender -b --factory-startup --python-exit-code 1 --python export_garment.py -- \
-    --blend skinned.blend --garment Shirt --name TShirt_Plum --out TShirt_Plum.fbx
+    --blend skinned.blend --garment Shirt --name TShirt_Plum --out TShirt_Plum.fbx [--budget 20600]
+
+The last line, "REPORT", holds the counts of the file actually written. Always pass them on to the user.
 
 Do not open the .blend itself: Blender writes the open file's full path, and with it the
 Windows account name, into the FBX. The .blend is only read. Exits with an error when the
@@ -107,6 +109,7 @@ def main():
     parser.add_argument("--garment", required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--budget", type=int, help="triangles the avatar leaves for clothing")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     garment = load(options.blend, options.garment)
     isolate(garment, options.name)
@@ -133,6 +136,8 @@ def main():
     if problems:
         raise RuntimeError("the re-imported FBX does not match")
     print("REIMPORT matches")
+    share = f", {after['triangles'] / options.budget:.0%} of the budget {options.budget}" if options.budget else ""
+    print(f"REPORT {options.name}: {after['triangles']} triangles{share}, {len(after['materials'])} material(s)")
 
 
 if __name__ == "__main__":
