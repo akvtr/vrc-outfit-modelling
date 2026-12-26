@@ -1,0 +1,9 @@
+# Local prototypes and their output
+work/
+
+# May contain a purchased avatar's mesh, whose redistribution is prohibited
+*.blend
+*.blend[0-9]*
+*.fbx
+
+__pycache__/
