@@ -1,12 +1,15 @@
 """Report garment mesh, topology, polygon count and UV defects. Nothing is saved.
 
 blender -b FILE.blend --factory-startup --python-exit-code 1 --python check_mesh.py -- --garment Shirt [--body Body_base]
-    [--budget 20600] [--uv-image uv.png]
+    [--kind top] [--budget 20600] [--uv-image uv.png]
 
 --body lets the avatar block the view into sleeves and hems; without it, cloth under a trim is miscounted
-as turned over. --budget is the triangles this avatar leaves for clothing (see avatars/<avatar>.md).
-"TOPOLOGY" and "POLYGONS" lines give a verdict. They are screening limits, not proof: whether edge loops
-follow the armholes and other joints has to be judged in the wireframe from render_views.py --wire.
+as turned over. --kind (top, outer, skirt, pants, socks, shoes,
+fitted) picks the density range to compare with. --budget is the triangles this avatar leaves for clothing (see avatars/<avatar>.md).
+"TOPOLOGY" and "POLYGONS" lines give a verdict. They are screening limits, not proof: whether edges follow
+the armholes, joints and folds has to be judged in the wireframe from render_views.py --wire.
+Quads, poles and long faces are reported but not judged. Good hand-made garments end folds in triangles
+and leave long faces between them, while an even all-quad grid can be the worse mesh.
 """
 import argparse
 import math
@@ -21,10 +24,11 @@ from mathutils.bvhtree import BVHTree
 DUPLICATE_DISTANCE = 1e-5
 SLIVER_AREA = 1e-9
 UV_GRID = 1024
-# Screening limits from the garments tried so far; tighten or relax them with more evidence.
-MIN_QUAD_SHARE = 0.95
-MAX_POLE_SHARE = 0.005
-MAX_STRETCHED_SHARE = 0.01
+# Triangles per cm2 of the largest cloth part: (median, upper quartile) of garments sold for VRChat.
+# See references/topology.md for the sample. Many dense ones are merely subdivided, so aim below the median.
+DENSITY_RANGE = {"top": (2.2, 3.3), "outer": (2.8, 4.8), "skirt": (1.6, 2.9), "pants": (2.7, 7.3),
+                 "socks": (1.9, 2.7), "shoes": (3.2, 5.4), "fitted": (14.5, 20.6)}
+MIN_EDGE_SPREAD = 2.5
 STRETCHED_RATIO = 4
 MAX_TURNED_SHARE = 0.01
 BAND_TAPER = 1.6
@@ -37,12 +41,37 @@ OPEN_SHARE = 0.4
 BLOCKED_SHARE = 0.1
 
 
-def self_intersections(mesh):
-    """Face pairs that cross without sharing a vertex, such as a hem lining poking through."""
+def part_numbers(mesh):
+    """Connected part of each vertex."""
+    mesh.verts.ensure_lookup_table()
+    numbers, count = {}, 0
+    for start in mesh.verts:
+        if start.index in numbers:
+            continue
+        stack, numbers[start.index] = [start], count
+        while stack:
+            for edge in stack.pop().link_edges:
+                for vertex in edge.verts:
+                    if vertex.index not in numbers:
+                        numbers[vertex.index] = count
+                        stack.append(vertex)
+        count += 1
+    return numbers
+
+
+def intersections(mesh):
+    """Crossing face pairs that share no vertex: (within one part, between parts).
+
+    A lining poking through its own cloth is a defect; a button or bow sunk into it is normal.
+    """
     tree = BVHTree.FromBMesh(mesh)
     mesh.faces.ensure_lookup_table()
     vertices = [{v.index for v in f.verts} for f in mesh.faces]
-    return sum(a < b and not vertices[a] & vertices[b] for a, b in tree.overlap(tree))
+    numbers = part_numbers(mesh)
+    owner = [numbers[f.verts[0].index] for f in mesh.faces]
+    pairs = [(a, b) for a, b in tree.overlap(tree) if a < b and not vertices[a] & vertices[b]]
+    inside = sum(owner[a] == owner[b] for a, b in pairs)
+    return inside, len(pairs) - inside
 
 
 def turned_over_faces(mesh, body=None):
@@ -80,8 +109,20 @@ def is_stretched(face):
                                     for a, b in (lengths[::2], lengths[1::2]))
 
 
+def main_density(mesh):
+    """Triangles per cm2 of the largest connected part, so buttons and bows do not hide coarse or fine cloth."""
+    numbers, area, triangles = part_numbers(mesh), {}, {}
+    for face in mesh.faces:
+        part = numbers[face.verts[0].index]
+        area[part] = area.get(part, 0) + face.calc_area()
+        triangles[part] = triangles.get(part, 0) + len(face.verts) - 2
+    largest = max(area, key=area.get)
+    return round(triangles[largest] / (area[largest] * 1e4), 2)
+
+
 def topology(mesh, body):
     inner = [v for v in mesh.verts if v.link_faces and not v.is_boundary]
+    edges = np.percentile([e.calc_length() * 1000 for e in mesh.edges], [10, 50, 90])
     stretched = sum(is_stretched(face) for face in mesh.faces)
     return {
         "quad_share": round(sum(len(f.verts) == 4 for f in mesh.faces) / len(mesh.faces), 3),
@@ -89,27 +130,28 @@ def topology(mesh, body):
         "poles_6_plus": sum(len(v.link_edges) >= HIGH_POLE for v in inner),
         "stretched_faces": stretched,
         "turned_over_faces": len(turned_over_faces(mesh, body)),
-        "median_edge_mm": round(float(np.median([e.calc_length() for e in mesh.edges])) * 1000, 1),
+        "edge_mm_10_50_90": [round(float(v), 1) for v in edges],
+        "edge_spread": round(float(edges[2] / max(edges[0], 1e-9)), 1),
+        "triangles_per_cm2": main_density(mesh),
     }
 
 
-def verdicts(report, face_count, vertex_count, budget):
+def verdicts(report, face_count, budget, kind):
     reasons = []
-    if report["quad_share"] < MIN_QUAD_SHARE:
-        reasons.append("few quads")
     if report["faces_over_four_sides"]:
         reasons.append("faces with more than four sides")
-    if report["poles_6_plus"] > MAX_POLE_SHARE * vertex_count:
-        reasons.append("many poles")
-    if report["stretched_faces"] > MAX_STRETCHED_SHARE * face_count:
-        reasons.append("many stretched faces")
+    if report["edge_spread"] < MIN_EDGE_SPREAD:
+        reasons.append("even grid, density is not spent on joints and folds")
     if report["turned_over_faces"] > MAX_TURNED_SHARE * face_count:
         reasons.append("faces show their back")
     for key in ("edges_over_two_faces", "inconsistent_normals", "self_intersections", "duplicate_vertices", "loose_vertices"):
         if report[key]:
             reasons.append(key)
     print("TOPOLOGY", "ok, now look at the wireframe" if not reasons else "FIX: " + ", ".join(reasons))
-    triangles = report["triangles"]
+    triangles, density = report["triangles"], report["triangles_per_cm2"]
+    median, upper = DENSITY_RANGE[kind]
+    word = "TOO FINE" if density > upper else "finer than most, reduce flat areas" if density > median else "ok"
+    print("DENSITY", density, f"triangles per cm2 ({kind}: median {median}, upper quartile {upper}):", word)
     if not budget:
         print("POLYGONS", triangles, "triangles; no --budget given, so not judged")
         return
@@ -118,11 +160,12 @@ def verdicts(report, face_count, vertex_count, budget):
     print("POLYGONS", triangles, "triangles,", f"{share:.0%} of {budget}:", word)
 
 
-def check(name, uv_image, budget, body=None):
+def check(name, uv_image, budget, body=None, kind="top"):
     item = bpy.data.objects[name]
     mesh = bmesh.new()
     mesh.from_mesh(item.data)
     mesh.transform(item.matrix_world)
+    inside, between = intersections(mesh)
     report = {
         "triangles": sum(len(f.verts) - 2 for f in mesh.faces),
         "materials": len(item.material_slots),
@@ -130,12 +173,13 @@ def check(name, uv_image, budget, body=None):
         "loose_vertices": sum(not v.link_faces for v in mesh.verts),
         "edges_over_two_faces": sum(len(e.link_faces) > 2 for e in mesh.edges),
         "inconsistent_normals": sum(len(e.link_faces) == 2 and not e.is_contiguous for e in mesh.edges),
-        "self_intersections": self_intersections(mesh),
+        "self_intersections": inside,
+        "crossings_between_parts": between,
         "sliver_faces": sum(f.calc_area() < SLIVER_AREA for f in mesh.faces),
         "sharp_folds": sum(e.is_manifold and e.calc_face_angle(0) > 2.6 for e in mesh.edges),
     }
     report.update(topology(mesh, body))
-    verdicts(report, len(mesh.faces), len(mesh.verts), budget)
+    verdicts(report, len(mesh.faces), budget, kind)
     bmesh.ops.triangulate(mesh, faces=mesh.faces[:])
     layer = mesh.loops.layers.uv.active
     if layer is None:
@@ -179,7 +223,8 @@ if __name__ == "__main__":
     parser.add_argument("--uv-image")
     parser.add_argument("--budget", type=int)
     parser.add_argument("--body")
+    parser.add_argument("--kind", choices=DENSITY_RANGE, default="top")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     skin = bpy.data.objects[options.body] if options.body else None
-    for key, value in check(options.garment, options.uv_image, options.budget, skin).items():
+    for key, value in check(options.garment, options.uv_image, options.budget, skin, options.kind).items():
         print("CHECK", key, value)
