@@ -9,7 +9,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 | 1. 準備 | アバターを実測し、作業用の`.blend`を作る |
 | 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
 | 3. 造形 | 厚み、ディテール、UV |
-| 4. シワと質感 | シワを設計し、形と描き影に反映する。縫い目、縁取り、柄を描き、lilToonのMaterialを組む |
+| 4. シワと質感 | シワを設計し、形と描き影に反映する。絵柄は画像生成モデルに描かせ、lilToonのMaterialを組む |
 | 5. ウェイト | 素体からウェイトと体型用Shape Keysを写す |
 | 6. 変形確認 | 7種のポーズと体型変更で貫通を測る |
 | 7. 書き出し | FBXを書き出し、再importして照合する |
@@ -35,6 +35,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 - Modular Avatar 1.18.7、lilToon 2.3.4
 - [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`(Skillから参照します)
 - [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
+- 画像生成ができるCLI(任意。[Antigravity](https://antigravity.google/)の`agy`で確認)。なくても動きますが、絵柄は簡素になります
 - 対象アバターのデータ(このリポジトリには含みません)
 
 Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。
@@ -64,6 +65,7 @@ blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vr
 ```
 skills/vrchat-outfit-modelling/
 ├── SKILL.md      # 制作手順
+├── references/   # 画像生成モデルへの頼み方
 ├── avatars/      # アバターごとの実測値とひな形
 └── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し
 ```
