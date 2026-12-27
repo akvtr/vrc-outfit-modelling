@@ -5,56 +5,119 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 # 3Dモデル・VRChat衣装制作
 
-**選んだデザインの特徴とシルエットが、静止時だけでなく動いたときにも保たれる3Dモデルを作る。** まず対象環境と品質基準を宣言し、見本の造形に承認を得てから、動かすための面を張る。すべての工程で数値検査と画像検査の両方を使い、片方だけで完了としない。
+## 制作の進め方
+
+依頼に合う工程から始め、各工程の**完了条件**にある画像・ログ・ファイルを確認してから次へ進む。途中から始めるときは、使う入力に対応する既存の確認結果を再利用できる。変更で無効になった確認は[再検査](#変更時の再検査)する。
+
+| 依頼 | 開始工程 |
+|---|---|
+| 新規制作 | デザイン未定は0、確定済みは1 |
+| トポロジー・UV修正 | 3-B |
+| 質感・ベイク・Material調整 | 4 |
+| ウェイト・Shape Keys修正 | 5 |
+| 変形・貫通・リグ不具合 | 6で症状を再現し、原因の工程へ |
+| FBX書き出し／Unity着せ付け・検証 | それぞれ7／8 |
+
+- 工程0・2・3-Aは画像を提示して承認を待つ。自動承認を指定された案件では、同じ画像と完了条件で作業者が判定し、根拠を記録する。
+- 数値、画像、承認のうち各工程で求める確認を揃える。確認できない項目は「未確認」とし、実施できた範囲を報告する。
+- 原本は複製で扱う。着手時に[作業場所](#出力先の固定全工程共通)と[原本の扱い](#データ保全transform統一ポリシー作業記録)を確認する。
 
 ## ルールの優先順位と品質ゲート
 
-指示や目安が競合した場合は、次の順で優先する。
-1. **ユーザーの明示的な要件・納品仕様**（対象環境、予算、表現方針、除外事項）
-2. **本Skillの Hard Fail ゲート**（下記。解消するまで次工程・納品へ進まない）
-3. **本Skillの Soft Warn 目安**（密度目安、充填率、意図的UV再利用など。構造上の理由と影響を報告すれば進行可）
+ユーザーの明示要件・納品仕様 → Hard Fail → Soft Warn の順で判断する。Hard Fail は修正して再検査する。Soft Warn は影響と採用理由を記録する。軽量化では、関節・貫通・非多様体 → 輪郭・開口部 → 主なシワ・硬い縁 → 裏地・微細装飾の順に優先する。
 
-### 品質ゲート（Hard Fail / Soft Warn）
-
-| 区分 | 基準（原則すべて満たす／報告する） |
+| 区分 | 判定 |
 |---|---|
-| **Hard Fail（要修正）** | 非多様体（3面以上共有辺・非多様体頂点・ワイヤー辺）、重複頂点・孤立頂点・重複面、Nゴン（5角以上）、法線不整合・裏返り、同一パーツ内の自己交差、UV欠損・範囲外・意図外の重複/反転・極端な狭マージン（2048pxで4px未満）、未割当ウェイト・Deform影響5本以上・ウェイト合計≠1.0・Armature `Preserve Volume` 有効（Unity LBS不一致）、非ゼロShape Key残留・未適用Modifier（Armature以外）、Constraint循環参照、予算超過、FBX再import不一致、原本ハッシュ不一致・ローカルパス混入 |
-| **Soft Warn（理由記録で可）** | 密度目安超過（シワや細部のため）、`uv_used < 70%`、意図的なUV再利用（`uv_reuse`属性で明示）、均一グリッド警告（`trim`/`accessory`/`hard_surface`/`prop`は自動免除）、Custom Split Normalsの意図的使用、Animator Write Defaults混在（既存アバター側由来の場合） |
+| Hard Fail | 非多様体（3面以上共有辺・非多様体頂点・ワイヤー辺）、重複頂点・孤立頂点・重複面、5角以上の面、法線不整合・裏返り、同一パーツ内の自己交差、UV欠損・範囲外・意図外の重複や反転・極端な狭マージン（2048pxで4px未満）、未割当ウェイト・Deform影響5本以上・合計≠1.0・Armature `Preserve Volume` 有効、書き出し時の非ゼロShape Key残留・未適用の非Armature Modifier、Constraint循環参照、予算超過、FBX再import不一致、原本ハッシュ不一致・ローカルパス混入 |
+| Soft Warn | 密度目安超過、`uv_used < 70%`、`uv_reuse` 属性で明示した意図的UV再利用、均一グリッド警告（`trim` / `accessory` / `hard_surface` / `prop` は免除）、意図的なCustom Split Normals、既存アバター由来のAnimator Write Defaults混在 |
 
-### トレードオフ優先順位と撤退基準
-- **軽量化・修正の優先順位**: ①関節破綻・貫通・非多様体の解消 → ②全体シルエットと開口部の輪郭 → ③中遠景で読める主なシワ山谷・ハードエッジ → ④裏地・微細装飾（Normal/Textureへ委譲）。
-- **撤退・エスカレーション基準**: 同一症状（例：特定姿勢の貫通や法線破綻）に対し**3試行続けて改善しない・別部位が悪化する場合**は、場当たり修正を止め、前段階のチェックポイント `.blend` へロールバックして原因仮説を切り替える（形 vs ウェイト vs 支点 vs リグ）。それでも物理的制約で解消不能な姿勢が残る場合は、姿勢・画像・ログを添えてユーザーへ対応範囲を相談する。
+同じ症状に3回試して改善しないか他の部位が悪化したら、前段階のチェックポイントに戻って原因の仮説を切り替える。物理的な制約で解消できない姿勢が残るときは、画像とログを添えて対応範囲を相談する。
 
-## どこから始めるか
+## 0　デザインを選ぶ
 
-| 依頼 | 開始工程 | まず読む資料 |
-|---|---|---|
-| デザイン未確定 | 0 | [画像生成と代替手順](references/image-generation.md) |
-| デザイン確定済み（新規制作） | 1 | [対象プロファイル](references/target-profiles.md)、[素材設計](references/materials.md) |
-| 既存モデルの貫通・変形・リグ不具合修正 | 6（原因特定） | [3Dバグ解析・切り分け](references/rig-animator-constraints.md) |
-| トポロジー・UV修正のみ | 3-B | [トポロジー設計](references/topology.md)、[UVワークフロー](references/uv-workflow.md) |
-| 質感・ベイク・Materialのみ | 4 | [素材設計](references/materials.md)、[lilToonとモバイル質感](references/liltoon.md) |
-| ウェイト・スキニング・Shape Keys修正のみ | 5 | [ウェイト・スキニング設計](references/weight-painting.md)、[揺れる衣装の手順](references/dynamics.md) |
-| Unity着せ付け・SDK・Animator/PhysBone検証のみ | 8 | [Unity・VRChat着用確認](references/unity-verification.md)、[3Dバグ解析](references/rig-animator-constraints.md) |
+参考資料から丈・前後構造・重なり・素材・装飾密度を比較する。未確定なら正面と背面を同条件で原則3案作り、違いと変形上の注意点を添える。画像生成には観察特徴を文章で渡す。手順と環境別の代替は[画像生成と代替手順](references/image-generation.md)を参照する。
 
-- **デザイン選択（段階0）、シルエット（段階2）、詳細造形見本（段階3-A）** では、各工程の画像を提示してユーザーの承認を待つ。ユーザーが確定済みのデザインは採用済みとして扱う。
+**完了条件**　採用画像、画像での選択、着脱単位と内側から外側への重ね順を記録した。単独で外さない部品は同じオブジェクトにまとめる。
 
-### 変更時の再実行マトリクス（手戻りルール）
+## 1　対象と評価基準を決める
 
-| 変更した工程 | 必須の再実行範囲 |
+1. [対象プロファイル](references/target-profiles.md)と[上限表](references/limits.md)から対象環境とモデル種別を選ぶ。着用後の全体予算を `inspect_avatar.py` で見積もり、衣装に使える三角形・Material・VRAM・PhysBoneの枠を決める。
+2. 既存アバターは `avatars/<avatar>.md` を参照し、未登録または原本が異なれば複製を `measure_avatar.py --rig-profile-out config/rig.json` で実測する。記録は[ひな形](avatars/_template.md)を使い、不明は「未確認」とする。
+3. 対応する体型・姿勢、主要寸法と許容差を決める。[素材設計](references/materials.md)に沿い、主素材とアクセントの陰影・光沢をどの部位・距離で確認するか記録する。
+
+**完了条件**　`01_base.blend`、原本ハッシュ、対象・寸法・予算・素材の評価基準、リグ付きなら実測した `rig.json` が揃った。
+
+## 2　シルエットを確認する
+
+[採寸から見本造形まで](references/garment-form.md)を使い、肩・腰・取り付け面などの支点から、内層→外層の順にブロックアウトする。[揺れる衣装](references/dynamics.md)は自由範囲も決める。全身と寄りは `render_views.py --frame-file` の構図を以降も使う。
+
+**完了条件**　粘土色の4方向・寄りで肩先、胸と腰の断面、丈、袖幅、開口、左右差を確認した。画像と仮定箇所を提示して承認を得て、`02_blockout.blend` と構図を保存した。
+
+## 3-A　詳細造形の見本を作る
+
+[造形手順](references/garment-form.md)に従い、見本の垂れ・ねじれ・シワ・縁の厚み・面取りを仕上げる。Clothは `simulate_cloth.py` でワールド1mの複製上で内層から計算する。腕下げ・肘曲げなどの仮ポーズはプレビューに使い、Rest Poseには焼き込まない。
+
+**完了条件**　粘土色4方向、仮ポーズ、特徴部の寄りでシルエットと主な折れを確認した。画像で承認を得て `03A_high.blend` を保存した。
+
+## 3-B　面を張り、UVを確定する
+
+1. [トポロジー設計](references/topology.md)に沿って開口部・縫い目・関節から面を張り、裏地・Sharp Edge・UVシームを整える。`compare_shape.py` で見本との差を双方向に測って同構図で確認する。p95の初期目安は密着服1.0mm、標準服2.5mm、ハードサーフェス0.5mm。構造差や折り返しは別途記録する。
+2. [UVワークフロー](references/uv-workflow.md)に従い、縫い目で切って型紙に近く展開する。フレアや膨らみの幅を残し、矩形化は等幅の帯などに使う。島の縮尺、向き、余白、`uv_part` を確認し、意図的な重複とBake用U+1オフセットは `uv_reuse` で明示する。
+3. `check_mesh.py --strict` に加え、ワイヤー・表裏・欠陥画像で関節ループ、開口、法線、交差を確認する。衣装では着用状態に `UV Grid` と[仮柄](references/uv-workflow.md#衣装の試し描きbake前目視)を貼り替え、正面・側面・背面・継ぎ目の寄りで伸び、線幅、柄合わせを見る。無地にも確認用の円や二重線を置く。
+
+**完了条件**　数値検査と形状・表裏の確認を通過した。衣装では、確定予定のUV図と仮柄の着用画像を `checks/03B/uv/` に保存し、伸びやずれが残る箇所は展開または原画を修正して撮り直した。採用版を `03B_game.blend` に保存した。
+
+## 4　ベイク・本描き・質感を仕上げる
+
+**開始前**　衣装のベイクや本描きに入る直前に、使うUVと工程3-Bの仮柄着用画像が同じ版か、伸び・線幅・継ぎ目を確認済みかを照合する。画像がなければ既存UVでも[試し描き](references/uv-workflow.md#衣装の試し描きbake前目視)を行い、歪みやずれがあれば工程3-Bで修正する。既存マップを使ったShader設定のみの調整は、素材比較から始める。
+
+1. [素材設計](references/materials.md)に従い、必要なNormal・AO・Curvatureを `bake_maps.py` で部品ごとに焼く。三角化する場合はベイク前に対角線を確定する。AO単体を見て実際の谷と異なる影があれば投影先や `--ao-source low` を比較する。
+2. `sculpt_folds.py --export-only` で描画データを出し、確定UV上に編集可能な原稿を残す。`paint_garment.py` などでColorと対象Shaderに必要なマップを作る。ベイク済みの凹凸を補助シワ法線で重ねない。補助シワで形状を変えたら更新した形状で検査とベイクをやり直す。
+3. 仮柄と最終柄を同じ構図で比べる。続けて、地色・柄だけの版と最終Materialを同じ照明で比較し、主素材の起伏・光沢の違い・反射の境界・縫い目を確認する。確認方法と修正順は[素材の比較と修正](references/materials.md#5-素材の比較と修正)に従う。
+
+**完了条件**　必要なマップと編集原稿が揃い、柄や縫い線に破綻がなく、素材ごとの狙いを `checks/04/materials/` の比較画像で示せる。VRAMは予算内。対象Shaderで判断する効果は工程8へ引き継ぐ。
+
+## 5　ウェイトと体型を合わせる
+
+[ウェイト・スキニング設計](references/weight-painting.md)と[揺れる衣装の手順](references/dynamics.md)に従い、Rest Pose・全Shape Keysが0・非Armature Modifier適用済み・`Preserve Volume` OFFの作業コピーで `skin_garment.py` を実行する。密着度に応じて転送を選び、裏地は表地から同期、金具は剛体化、調整済みの揺れボーンは保護する。
+
+**完了条件**　`check_mesh.py --check-weights --strict` で未割当0・影響4本以下・合計1.0・非Deformグループなしを確認した。ウェイトと変形の画像で誤吸着、左右、裏地、金具の追従を見て、Constraint循環0を確認し `05_skinned.blend` を保存した。静的プロップは工程5・6を省く。
+
+## 6　姿勢と体型を変えて検査する
+
+1. `check_poses.py` で対応する姿勢、複合・中間Shape Keys、層間を検査する。フレアや垂れる布は適切な `--cover-range`、`--outer-mode all`、`--separate-faces` で測る。画像と `COVERED`、`poke`、`near_opening`、`INTERSECTION` の位置を照合し、`UNMEASURED` は未測定とする。
+2. [バグの切り分け](references/rig-animator-constraints.md)で形・面の流れ・ウェイト・支点・体型キーを一つずつ調べる。変形後の自己交差は姿勢を固定した検査用複製で測る。素体非表示キーは必要な箇所だけ使い、開口や着脱時も確認する。
+
+**完了条件**　対応する条件で見える貫通、関節のつぶれ、層の逆転、硬い部品の歪みを解消した。未解消の条件は画像とログを添えて対応範囲を明示合意した。
+
+## 7　FBXを書き出して再import照合する
+
+`export_garment.py` で空セッションへappendし、作業ファイルから書き出し対象だけを選ぶ。目的に応じて `--static` などを使う。
+
+**完了条件**　`REIMPORT matches`、予算内、ローカルパス混入なし、原本ハッシュ一致。ユーザーへパーツ別・合計三角形数と予算比、前回との差、Renderer・固有Material・スロット数、最終メッシュ検査と残件を報告する。FBXまでの依頼はここで引き渡す。
+
+## 8　Unity・VRChatで着用を確認する
+
+1. [Unity・VRChat着用確認](references/unity-verification.md)に従い、複製Unityプロジェクトに最終Material・MA Blendshape Sync・PhysBone・Collider・Probe Anchor/Boundsを設定し、Prefabを保存する。
+2. 検査は保存済みPrefabを使う。着脱・体型追従・Bounds・VRAM・同期・SDK Performance Rankを確認する。バッチ検査を使う場合は `OutfitCheck.cs` の結果からAnimator（Write Defaults・競合・EX Parameters）、Constraint（循環）、PhysBone（上限・Play Modeの発振）を確認する。
+3. [最終Materialの比較](references/liltoon.md#4-保存後の判定と-outfitcheckcs-の使い方)で、素材差・影・Normal・モアレ・透過を照明と視点を変えて確認する。バッチ検査の `OUTFIT RESULT ok` とは別に画像で判定する。
+
+**完了条件**　依頼範囲の検査結果と着用・比較画像が揃った。Unity、Play Mode、VRChatクライアントは実施した環境ごとに確認済み／要修正／未確認を記録した。
+
+## 変更時の再検査
+
+| 変更 | 再検査・再生成 |
 |---|---|
-| 形状・トポロジー・三角化（3-B） | `check_mesh.py` → UV再検証 → Bake再実行（4）→ `sculpt_folds.py --export-only` → テクスチャ再生成 → ウェイト・Shape Key再転送（5）→ 全姿勢再検査（6）→ FBX再書き出し（7） |
-| UVレイアウト・シーム（3-B） | `check_mesh.py`（UV/ATLAS）→ Bake再実行 → `sculpt_folds.py --export-only` → 全マップ再生成 → FBX再書き出し |
-| テクスチャ・Material（4） | 質感比較撮影 → 段階8（Unity確認が依頼範囲の場合） |
-| ウェイト・ボーン・Shape Keys（5） | `check_mesh.py --check-weights` → 全対応姿勢・体型再検査（6）→ FBX再書き出し（7）→ Unity確認（8） |
+| 形状・トポロジー・三角化 | メッシュとUVを再検査し、影響するベイク・マップ・ウェイト・Shape Keysを更新。姿勢を再検査しFBXを再書き出し |
+| UV配置・シーム | UVの数値と仮柄の着用画像を再確認してから、依存するベイク・描画データ・全マップ・FBXを更新 |
+| テクスチャ・Material | 同条件の質感比較。Unity確認が対象なら保存済みPrefabで再比較 |
+| ウェイト・ボーン・Shape Keys | ウェイトと全対応姿勢・体型を再検査し、FBXを再書き出し。Unity確認が対象なら再検査 |
 
-### Blender・Unityの使用条件と環境フォールバック
-- 相談・設計・静的コードレビューは資料とログで進め、シーン処理・撮影・ビルドが必要なときだけBlender / Unityを起動する。
-- **環境制約時のフォールバック**:
-  - **Unity / GPUなし環境**（`-nographics`不可）: Blenderで段階7の再import照合と `--face-orientation`・`--texture` 撮影まで完了し、Unity実機確認欄を「未確認」と明記する。
-  - **Quest / Mobile（lilToon不可）**: 段階1で `VRChat-Mobile` プロファイルを選び、Materialは `VRChat/Mobile/Toon Lit` 等、Constraintは `VRCConstraint` に統一し、`OutfitCheck.cs -target MOBILE` で検証する。
-  - **非Modular Avatar / 汎用Unity・PBR環境**: 段階7のFBX（必要に応じ `--static` / `--triangulate`）とPBRマップ（`paint_garment.py --maps --pbr`、`bake_maps.py --normal-orientation opengl|directx`）を納品し、Unity標準インポート確認を行う。
-  - **画像生成CLI不在**: [画像生成と代替手順](references/image-generation.md) のプロシージャル `paint.json`・手持ち原画・Blender 3D投影へ切り替える。
+## 環境に応じた進め方
+
+- シーン処理・撮影・ビルドが必要な段階でBlenderやUnityを起動する。UnityやGPUが使えなければ、Blenderでの再import・表裏・テクスチャ確認まで行い、Unity実機は未確認とする。
+- Quest / Mobileは `VRChat-Mobile` の[対象プロファイル](references/target-profiles.md)と[モバイル用Shader](references/liltoon.md)を使う。Constraintは `VRCConstraint` に統一し、`OutfitCheck.cs -target MOBILE` で検証する。
+- 非Modular Avatarや汎用PBR向けは、FBXと対象Shader用のPBRマップを渡す。Normalの向きは[素材設計](references/materials.md)で確認する。
 
 ## 出力先の固定（全工程共通）
 
@@ -73,7 +136,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 | `tmp/` | 使い捨てスクリプト・一時変換・キャッシュ。再開に必要なものは置かない |
 | `deliverables/` | 検証済みの依頼成果物のみ。FBXは直下、使用する最終マップは `textures/` にまとめる |
 
-- 以下の例のデータパスは案件ルート基準。実行時は絶対パスに解決し、同梱スクリプトはSkillの `scripts/` から呼ぶ。出力先を明示してから実行する。
+- 手順中のデータパスは案件ルート基準。実行時は絶対パスに解決し、同梱スクリプトはSkillの `scripts/` から呼ぶ。出力先を明示してから実行する。
 - 標準出力と標準エラーを保存するときは `logs/<段階>_<処理名>_<連番>.log` にまとめる（例 `logs/06_check_poses_001.log`）。再試行は連番を進め、終了コードも確認する。比較用に残す検査結果は検査名の下に同じ連番のサブディレクトリを作る。
 - **引き渡し前の必須確認**：依頼範囲の検証を通ったファイルだけを個別に `deliverables/` へコピーし、参照先を再確認する。案件直下と納品物一覧を調べ、ログ・中間物・旧版・購入素体の混入があれば解消する。既存案件のファイルは無断で移動・削除せず、配置の例外を記録する。作業記録に採用版と確認結果の相対パスを残し、ユーザーには成果物と代表画像の場所を伝える。
 
@@ -87,152 +150,6 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
    - 静的プロップ（`--static`）は段階1から Scale=1 / Rot=0（1 unit = 1 m）で作業する。
 4. **権利とプライバシー**: 購入素体やそれが写った画像を外部画像生成サービスへ送らない。確認画像では素体を単色にし露出部へ仮の服を着せる。配布物から素体・仮の服・検査用オブジェクト・ローカルパスを除く。
 5. **作業記録**: 案件直下の `README.md` に採用画像、ターゲットプロファイル、寸法根拠（実測／資料／仮定の区別）、着脱単位、対応体型・姿勢、予算、承認ログ、未確認・残件を残す。
-
----
-
-## 0　デザインを選ぶ
-
-1. 依頼の題材・用途・雰囲気から参考資料を集め、丈・前後構造・重なり・素材・装飾密度を比較する（見ていない資料を根拠にしない）。
-2. 未確定なら [画像生成と代替手順](references/image-generation.md) に従い、正面・背面を同条件で原則3案作る。購入データや検索画像は送らず、観察特徴を文章で渡す。
-3. A・B・Cの違いと変形上の注意点を添えて提示し、**画像での選択を待つ**。
-4. 個別に着脱するパーツ単位（＝オブジェクト分離単位）と内側から外側への重ね順を記録する。単独で外さない部品は1オブジェクトにまとめ、SkinnedMeshRenderer増加を抑える。
-
----
-
-## 1　対象プロファイル・アバター実測・基準を決める
-
-1. [対象プロファイル](references/target-profiles.md) と [上限表](references/limits.md) を読み、対象（`VRChat-PC` / `VRChat-Mobile` / `VRM` / `Generic-PBR` / `Static-Prop`）とモデル種別（密着服 / ゆとり布 / 揺れもの / ハードサーフェス・靴 / 静的プロップ）を確定する。
-2. 既存アバター対象なら `avatars/<avatar>.md` を確認する。未登録または元ファイルが異なる場合は `measure_avatar.py --rig-profile-out config/rig.json` で実測し、[ひな形](avatars/_template.md) へ実測値のみ記録する（不明は「未確認」）。
-   - VRChatアバターは慣例上、顔メッシュが `Body`、素体が `Body_base` / `BodyBase` / `Body2` であることが多い。`measure_avatar.py` は既定で `Body` の大量の表情キーを要約し、正面軸・T/Aポーズ・Humanoidボーン対応を自動検出して `rig.json` を書き出す。
-3. 着用後アバター全体（`inspect_avatar.py --target PC|MOBILE`）から衣装・モデルへ割り当てられる三角形数・Material数・VRAM・PhysBoneの予算を決める。
-4. [素材設計](references/materials.md) に沿って部位ごとの素材・支点・表現分担（形状 / Bake / テクスチャ / シェーダー）を決め、主要基準点（肩先・胸囲・腰・手首・靴底等）の目標寸法と許容差を記録する。
-   - **Pass条件**: `01_base.blend` 作成、原本ハッシュ記録、`rig.json`（リグありの場合）と予算・仕様表の確定。
-
----
-
-## 2　シルエットを承認する
-
-詳細は [採寸から見本造形まで](references/garment-form.md) を参照する。肩・腰・取り付け面など支点を決め、内側から外側へ（重ね間隔の起点は2〜4mm）作る。
-- **密着服**: 素体面を複製（規約確認の上、配布物へ素体残骸を残さない）して法線方向へ離し、へそ・脇・股の不要な凹みを橋渡しする。胸部は断面で布が沿う範囲と離れる範囲を決める。
-- **筒状トップス**: 水平断面の凸包から垂らし、袖は腕軸に沿う筒にして肩線（セットイン／ドロップ／ラグラン）をこの段階で出す。開口部は結合後に局所的に切る。
-- **前開き上着・スカート・パンツ**: 前開きは左右身頃を別面で作る。スカートはウエスト固定線から広がり角度と波打ちを直接作る。パンツは股下より下を**左右独立した筒**として作る。
-- **ハードサーフェス・靴・プロップ**: 全体の外寸・厚み・面取りの方向と取り付けクリアランスをブロックアウトする。
-- 揺れる部位は [揺れる衣装の手順](references/dynamics.md) で支点と自由範囲を決め、着脱単位ごとに `Costume_Jacket` のように命名する（トグル用Animationは作らない）。
-
-`render_views.py` で4方向を撮影し、全身と寄りの `FRAME` を `--frame-file` で保存して以降固定する。**4方向と仮定箇所を提示して承認を待つ。**
-- **Pass条件**: ユーザーによるシルエット承認、`02_blockout.blend` と固定構図 `FRAME` の保存。
-
----
-
-## 3-A　見本（ハイポリ／詳細造形）を作る
-
-詳細は [採寸から見本造形まで](references/garment-form.md) を参照する。見本は書き出さず、面数制約なしで輪郭・垂れ・ねじれ・シワ・縁の厚み・面取りを完成させる。
-- **布の5つの力**（引っ張り・重み・たるみ・ねじれ・曲げ）の順に大きな流れから細部へ作る。Clothを使う場合は `simulate_cloth.py --rig-profile config/rig.json` でワールド1mスケール複製上にて内層→外層の順に計算する（発散・貫通が収束しない場合の直接造形フォールバックは `garment-form.md` 参照）。
-- 腕下げ・肘曲げ等の仮ポーズ確認は `simulate_cloth.py --skip-sim --pose-preview-dir checks/03A/preview --rig-profile config/rig.json` でメモリ上のみ実行し、**仮ポーズをRest Poseに焼き込まない**。
-- **Pass条件**: 粘土色4方向・仮ポーズ・特徴部寄りを提示してユーザー承認、`03A_high.blend` 保存。
-
----
-
-## 3-B　動かす面を張り、トポロジー・形状・UVを検証する
-
-詳細は [トポロジー設計](references/topology.md) と [UVワークフロー](references/uv-workflow.md) を参照する。
-
-1. **リトポロジー**: 開口部・縫い目 → 関節（肘/膝は外側3・内側2、脇は肩側多め・脇下2本以上） → 主なシワ山谷 → 膨らみ → 平坦部の順に面を張る。胸部は身頃・層ごとに密着とゆとりの範囲を読み、[断面に合う面の流れ](references/topology.md#胸部の面の流れ)を選ぶ。ハードサーフェスは面取り・サポートエッジ・Weighted Normalsを整える。
-2. **縁・裏地・法線・Modifier**: 閉じ気味の服は縁を約1cm内側へ表沿いに折り返し、内側が大きく見える服は低密度裏地か両面描画の条件を決める。段差の境目のみSharpにし、折り返し外周は滑らかに保つ。Armature以外のModifierは作業コピーでApplyする。**ハードエッジ（Sharp Edge）には必ずUVシームを入れてアイランドを分割する**（Bake時の黒筋防止）。
-3. **形状照合**: `compare_shape.py --reference High --garment Low` で双方向距離（`p95_mm`, `max_mm`）を測り、同構図の粘土画像と見本を比較する。初期目安：密着服 `p95 ≤ 1.0mm`、標準服 `p95 ≤ 2.5mm`、ハードサーフェス `p95 ≤ 0.5mm`（構造差や折り返しは別枠記録）。
-4. **UV設計・展開**: `Mark Seam` + `Unwrap`、衣装は手描きしやすい型紙状のまとまりを優先し、直線で描きたい等幅の帯に限り `Follow Active Quads`、箱型硬質は `Cube Project` を使い、最終UVに `Smart UV Project` は使わない。`Average Islands Scale` で密度をそろえ、主面は正立、余白は2048pxで8〜16px（最小4px）以上、単一0–1空間へ収める。面属性 `uv_part` を付与し、例外的な重複・ミラーUVは `uv_reuse`（`1`=重複、`2`=Bake用U+1オフセット）で明示する。
-5. **自動＆視覚検査**:
-   - `check_mesh.py --garments ... --kinds ... --body ... --budget ... --tex-size 2048 [--shared-uv] [--allow-uv-reuse] --strict --json-out checks/03B/mesh/report.json`
-   - `render_views.py --wire` および `render_views.py --face-orientation`（青＝表、赤＝裏）で4方向・寄りを撮影し、[ワイヤーフレームへの問い](references/topology.md#ワイヤーフレームへの問い) を確認する。
-   - `diagnose_topology.py --folds --highlight-defects` で境界・引き伸ばし・自己交差・非多様体箇所を確認する。
-- **Pass条件**: `check_mesh.py --strict` のHard Failが0、ワイヤー・表裏・形状比較に破綻なし、衣装はUV上で試し描きした柄・縁取りを着用状態で確認済み、`03B_game.blend` 保存。
-
----
-
-## 4　形を保ったままベイクと質感を作る
-
-詳細は [素材設計](references/materials.md) と [lilToonとモバイル質感](references/liltoon.md) を参照する。
-
-1. **高密度からのベイク**: `bake_maps.py --low ... --high ... --body ... --out-dir build/bakes --prefix Outfit --normal-orientation opengl` で `*_BakedNormal.png`、`*_BakedAO.png`、`*_Curvature.png` を出力する（パーツ隔離ベイクにより着脱可能な上着の影が内層へ焼き付かない）。Unreal/DirectX向けは `--normal-orientation directx`。四角面の対角線陰影ズレを避けたい場合は三角化確定後にBake＆Exportする。
-   - 色に合成する前にAOを単独で確認する。ひだに沿わない黒い縞や斑点があれば、[素材設計](references/materials.md) に従い `--ao-source low` と比較し、採用した条件を記録する。
-2. **描画データ出力（＋必要時のみ補助シワ）**: `sculpt_folds.py --garments ... [--body ...] --export-only --data build/paint.npz` を実行する。補助シワを足す場合のみ `--design` を渡し、変形後に段階3-Bの `check_mesh.py --strict` を再実行する。
-3. **色・マップ生成**:
-   - 衣装は確定UVに合わせた手描き用ガイドと、色替え・加筆ができる編集データを残す（[素材設計](references/materials.md)）。
-   - 原画・柄・MatCapが必要な場合は [画像生成と代替手順](references/image-generation.md) で用意する。
-   - `uv run paint_garment.py --data build/paint.npz --paint config/paint.json --out build/textures/Outfit_Color.png --baked-normal build/bakes/Outfit_BakedNormal.png --baked-ao build/bakes/Outfit_BakedAO.png` でColorを作り、`--maps` で `_Normal`（BakedNormalと縫い目凹凸のみRNM合成、補助シワ法線は二重適用しない）、`_ShadowColor`、`_AO`、`_MatCapMask`（または `_Foil`）、必要時 `--knit` / `--pbr`（`_Roughness`, `_Metallic`） / `outline_mask` を出す。
-   - 1024pxで試し、最終は2048〜4096px（モバイルはVRAM上限に合わせ調整）。
-4. **見た目確認**: `render_views.py --focus Top --out checks/04/materials --texture build/textures/Outfit_Color.png` で粘土色と同構図比較し、縫い線の切れ、影の縞、柄の歪み、着脱後の影残り、VRAM概算（`inspect_avatar.py --mode outfit`）を確認する。lilToonやUnityシェーダーの最終質感は段階8まで「未確認」として扱う。
-- **Pass条件**: 全マップ生成完了、セル調／テクスチャ比較に破綻なし、VRAM予算内。柄物は[試し描き](references/uv-workflow.md#衣装の試し描きbake前目視)と同じ構図で最終柄の縦横比と線幅を照合し、UV充填率だけで合否を決めない。
-
----
-
-## 5　ウェイトと体型（Shape Keys）を合わせる
-
-静的プロップは本段階をスキップして段階7へ進む。設計原則とパーツ別の正本は [ウェイト・スキニング設計](references/weight-painting.md)、揺れものは [揺れる衣装の手順](references/dynamics.md)、不具合の切り分けは [3Dバグ解析](references/rig-animator-constraints.md) を参照する。
-
-1. **パーツ種別に応じた転送（Robust Weight Transfer）**: Rest Pose・全Shape Keys=0・非Armature Modifier適用済み・Armature `Preserve Volume = OFF`（Unity LBS一致）で `skin_garment.py` を実行する。
-   - **密着服**は `--fit fitted`（ブラー0mmで素体一致）、**標準服**は `--fit standard`、**ゆとり服・アウター**は `--fit loose` を選び、脇・股・スカート裾など誤吸着しやすい領域は `--inpaint-mask` でHarmonic Inpaintingへ送る。
-   - **裏地・折り返し**は素体から独立転送せず、`--lining-from <表地>`（別オブジェクト）または `--lining-group <裏地グループ>`（同一メッシュ）で表地から1:1同期する。
-   - **硬質パーツ（ボタン・金具・靴ヒール）**は `--rigid-groups` で連結島ごとに剛体化する（複数ボーン境界のボタンは既定 `--rigid-mode centroid`、単一支点は `--rigid-mode single`）。
-   - **プリーツスカート・フリル**はシンプル筒プロキシ経由（`--proxy-source`）、**対称衣装**は `--mirror-x` で厳密ミラー、**揺れボーン・手直し済みボーン**は `--preserve-bones` で保護、**硬い襟**は `--exclude-bones Head,...` で頭影響を遮断する。
-2. **数値監査**: `check_mesh.py --garments ... --check-weights --strict [--strict-symmetry]` を実行し、**未割当0・Deform影響4本以下・合計1.0・`Preserve Volume` OFF・非Deformグループ（`Pin`/`InpaintMask`等）なし・反対側ボーン汚染なし（対称服）**を確認する。
-3. **ウェイト可視化＋実戦ポーズ確認**: `diagnose_topology.py --out checks/05/weights --weights --compare-rest --pose arms_down --rig-profile config/rig.json`（必要に応じ `--weight-bone UpperArm.L` 等）で、**ボーン色分け図・欠陥ヒートマップ・変形伸縮**を目視確認し、腕下げ・胸前交差（`arms_cross`）・ねじれ（`forearm_twist` / `upperarm_roll`）・開脚（`wide_stance`）・FBT座り（`fbt_sit`）・胸揺れ（`breast_bounce`）に破綻があれば手直し後に再検査する。
-- **Pass条件**: `check_mesh.py --check-weights --strict` 合格、ウェイト可視化画像に誤吸着・表裏ズレ・剛体歪みなし、Constraint循環参照0、`05_skinned.blend` 保存。
-
----
-
-## 6　変形・貫通・リグ挙動を検証し原因を切り分ける
-
-切り分け手順の全体は [3Dバグ解析・切り分け](references/rig-animator-constraints.md) を参照する。
-
-1. `check_poses.py --body Body_base --garments Inner,Outer --check-layers --rig-profile config/rig.json --cover-range 0.06 --extended-poses --keys Breasts_big,Breasts_big+Waist_slim,Foot_HighHeel@0.5 --report checks/06/poses/report.json --out checks/06/poses` を実行する。
-   - フレアスカート・コート・マント等は `--cover-range 0.20 --outer-mode all` を指定し、垂れる袖・裾は `--separate-faces` で分離測定する。
-   - 覆うべき素体範囲を固定追跡する場合は `--probe-group` / `--coverage-group`、別メッシュ層との同期は `--against` + `--sync-key` を使う。
-2. `COVERED`、`POSE` / `SEPARATE` / `PROBE` / `LAYER` の `poke`・`worst_mm`・`near_opening`、`INTERSECTION` の面ペア数と座標サンプル、および出力画像をすべて照合する。`UNMEASURED` を貫通0とみなさない。
-3. 衣装自身の変形後自己交差が疑わしい姿勢は、検査用複製で姿勢を `Convert > Mesh` 固定して `check_mesh.py --strict` を回す。
-4. 素体非表示キー（`*_OFF` 等）は1つずつ試し、開口部や着脱時に穴が見えない最小限の組み合わせだけを記録する。
-5. 症状別の原因切り分け（形状 vs ウェイト vs 関節ループ vs 支点 vs 複合/中間Shape Key）は [rig-animator-constraints.md](references/rig-animator-constraints.md) に従い、1要因ずつ修正して全姿勢を再検査する。
-- **Pass条件**: 対応姿勢・複合/中間体型キー・層間での可視貫通・破綻が解消（または撤退基準に基づき対応範囲を明示合意）。
-
----
-
-## 7　FBXを書き出して再import照合する
-
-1. `export_garment.py --blend blend/05_skinned.blend --garments ... --out build/export/Outfit.fbx --budget ... [--triangulate] [--static] --json-out checks/07/export/report.json` を実行する。
-   - 開いた作業 `.blend` から直接書き出さず、空セッションへappendして必要ボーンと衣装だけを書き出す。一時的な `Pin` 等の非ボーンVertex Groupは自動除去されログに残る。
-2. 再import照合で `REIMPORT matches` を確認し、**毎回ユーザーへ次を報告する**（照合失敗または予算超過は完了扱いにしない）：
-   - パーツ別のオブジェクト名・三角形数・全パーツ合計・予算比
-   - 分離パーツ（SkinnedMeshRenderer）数と重複なしMaterial数・各スロット数
-   - 前回書き出しからの三角形数増減（2回目以降）
-   - 最終 `check_mesh.py` の密度・トポロジー・UV・ウェイト判定と残件
-- **Pass条件**: `REIMPORT matches`、パス非混入、予算内、原本ハッシュ一致。
-
----
-
-## 8　Unity・VRChatで着用・Animator・Constraint・PhysBoneを確認する
-
-Unity確認が依頼に含まれる場合に実施する（FBXまでの依頼は段階7で完了）。詳細は [Unity・VRChat着用確認](references/unity-verification.md) および [3Dバグ解析](references/rig-animator-constraints.md) を参照する。
-
-1. 複製Unityプロジェクトに衣装を着せ、最終Material・MA Blendshape Sync・PhysBone・Collider・MA Mesh Settings（統一Probe Anchor/Bounds）を設定してPrefabを保存する。
-2. バッチ検査を行う場合はエディタを閉じた複製で `OutfitCheck.cs` を実行する（Aポーズは `-restPose A -aPoseAngle 35`、モバイルは `-target MOBILE`、片面チェックは既定 `-cull back`、両面布は `-cull off`、Play Modeは `-play 1`、Animator連動確認時は `-keepAnimator 1`）。
-3. ビルド後の `OUTFIT RESULT ok`、全パーツの体型追従・着脱表示、Material・Bounds・VRAM、**Animator（Write Defaults整合・レイヤー競合・EX Parameters 256bit）、Constraint（循環参照・Mobile禁止）、PhysBone（上限・Play Mode発振）**、対象環境ごとのVRChat SDK Performance Rankを確認する。
-4. 確認済み／要修正／未確認（VRChatクライアント実機確認を含む）を環境別に記録して引き渡す。
-
----
-
-## 視覚検証（Visual QA）チェック表
-
-数値が合格しても、各工程の画像で次を必ず目視確認する。
-
-| 工程・撮影種別 | 必ず見る異常パターン |
-|---|---|
-| シルエット（粘土 4方向） | 胸・腰・背中の不自然な吸い付き、肩先・丈・袖幅のズレ、股間の癒着、左右差の破綻 |
-| 造形（ワイヤー＋表裏 `--face-orientation`） | 赤面（裏返り）、開口部の途切れ・角張り、脇の膜、関節ループ不足、高曲率部の極集中 |
-| 質感（セル調・Unity 3光角＋視点回転） | シームでの柄/縫い線断絶、Normal凹凸反転、影の縞、外せる上着の影残り、モアレ、透過ソート破綻 |
-| ウェイト（`diagnose_topology.py --weights` / `--weight-bone`） | 欠陥マップの赤（未割当/5本以上/未正規化）・マゼンタ（反対側ボーン汚染）・オレンジ（左右非対称）、袖への胴体色混入、スカート中央の脚色割れ、表地と裏地の色ズレ、ボタン等の剛体パーツ内グラデーション |
-| 変形・着用（全姿勢＋複合/中間体型） | 肌/内層の黒点・突き抜け、胸前交差・胸揺れ時の乳ボロン、肘・手首のねじれ潰れ、開脚/FBT座り時の中央裂け、浮きすぎ・硬質部品の歪み |
-
----
 
 ## 同梱スクリプト
 
