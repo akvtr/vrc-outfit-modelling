@@ -4,14 +4,24 @@ blender -b skinned.blend --factory-startup --python-exit-code 1 --python check_p
     --body Body_base --garment Shirt --out DIR [--show Shirt,Body_base] [--key-prefix Shirt_]
     [--keys Breasts_big,Waist_slim] [--hide Chest_2_OFF,Spine_1_OFF] [--bones "{}.{}"]
     [--separate-faces part:2,3] [--against Lining --against Trim] [--pose-file poses.json]
+    [--sync-key Lining Waist_slim Lining_Waist_slim] [--probe-group IntendedCoverage]
     [--poses rest,squat,reach] [--frame X Y Z WIDTH] [--report results.json] [--no-render]
 
 --pose-file adds named poses in JSON, e.g. {"reach":{"UpperArm":["Z",-65],"LowerArm.L":["X",20]}}.
 List parent bones before children. Exact names rotate one bone, otherwise --bones expands a pair.
 All added poses run by default. --poses selects the normal-shape subset. --frame uses render_views units.
 INTERSECTION counts evaluated polygon pairs with the entire body and each --against mesh, even near
-openings. Inspect candidates visually. Peers use their current Shape Keys. --report writes rest vertex
-IDs before hiding, tested IDs after hiding and all face pairs [garment, other] per sample.
+openings. Inspect candidates visually. Peers keep their current Shape Keys unless explicitly mapped.
+Repeat --sync-key PEER BODY_KEY PEER_KEY for each --against mesh and --keys entry to follow.
+Use unmuted relative keys and start mapped keys at zero. --key-prefix only affects the focused garment. --report writes rest vertex
+IDs before hiding, tested IDs after hiding, nonzero unmuted key values and all face pairs per sample.
+Each candidate records the body vertex, nearest evaluated garment face, signed depth in mm
+and nearest opening-zone vertex (null outside the zone). The face and opening may belong
+to different panels. Compare indices only with unchanged topology and ordering.
+
+--probe-group measures a fixed body vertex group (positive weights) against all outward faces,
+in addition to the automatic regions. Keep body topology and index order unchanged. PROBE also
+excludes vertices moved by --hide. Its counts can overlap POSE and SEPARATE; do not add them.
 
 --separate-faces takes a garment INT attribute on the FACE domain and comma-separated values.
 Tag the entire loose part, including trims, before posing. Keep mesh topology and face order fixed.
@@ -170,17 +180,27 @@ def covered_vertices(body, garment, outer, separate):
     return covered
 
 
-def measure(points, cloth_points, polygons, outer, covered, openings):
+def measure(points, cloth_points, polygons, outer, covered, openings, candidates=None):
     tree = BVHTree.FromPolygons([Vector(p) for p in cloth_points], [polygons[i] for i in outer])
     edge = cloth_points[openings]
     inner, near_edge, worst, place = 0, 0, 0.0, None
     for index in covered:
         point = Vector(points[index])
-        location, normal, _, _ = tree.find_nearest(point)
+        location, normal, face, _ = tree.find_nearest(point)
         depth = (point - location).dot(normal)
         if depth <= POKE_TOLERANCE:
             continue
-        if len(edge) and np.linalg.norm(edge - points[index], axis=1).min() < OPENING_RANGE:
+        opening = None
+        if len(edge):
+            distances = np.linalg.norm(edge - points[index], axis=1)
+            nearest = int(distances.argmin())
+            if distances[nearest] < OPENING_RANGE:
+                opening = openings[nearest]
+        if candidates is not None:
+            # A different panel may have approached an opening during the pose.
+            candidates.append({"body_vertex": index, "garment_face": outer[face],
+                               "depth_mm": round(depth * 1000, 3), "opening_vertex": opening})
+        if opening is not None:
             near_edge += 1
             continue
         inner += 1
@@ -213,6 +233,48 @@ def surface(points, faces):
     return BVHTree.FromPolygons([Vector(p) for p in points], faces)
 
 
+def active_keys(item):
+    evaluated_item = item.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    keys = evaluated_item.data.shape_keys
+    if not keys:
+        return {}
+    return {key.name: key.value for key in keys.key_blocks[1:] if key.value and not key.mute}
+
+
+def key_targets(parser, options, body, garment, peers):
+    names = [n for n in options.keys.split(",") if n]
+    targets = {name: {body: name, garment: options.key_prefix + name} for name in names}
+    by_name = {p.name: p for p in peers}
+    for other, name, key in options.sync_key:
+        if other not in by_name or name not in targets:
+            parser.error(f"--sync-key requires --against {other} and {name} in --keys")
+        peer = by_name[other]
+        if peer in targets[name]:
+            parser.error(f"Duplicate --sync-key for {other} and {name}")
+        targets[name][peer] = key
+    for mapping in targets.values():
+        for item, key in mapping.items():
+            keys = item.data.shape_keys
+            if not keys or key not in keys.key_blocks or keys.key_blocks[key] == keys.key_blocks[0]:
+                parser.error(f"Missing shape key {item.name}/{key}")
+            if options.sync_key and (not keys.use_relative or keys.key_blocks[key].mute):
+                parser.error(f"Expected an unmuted relative shape key: {item.name}/{key}")
+            hidden = item == body and key in options.hide.split(",")
+            if options.sync_key and (keys.key_blocks[key].value or hidden):
+                parser.error(f"Start synchronized keys at zero and do not hide them: {item.name}/{key}")
+    return targets
+
+
+def check_key_values(values, targets, current, label):
+    # Drivers or slider limits can override the requested value during evaluation.
+    enabled = set(targets.get(current, {}).items())
+    for mapping in targets.values():
+        for item, key in mapping.items():
+            expected = int((item, key) in enabled)
+            if values[item.name].get(key, 0) != expected:
+                raise ValueError(f"Unexpected key value at {label}: {item.name}/{key}, expected {expected}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--body", required=True)
@@ -223,12 +285,15 @@ def main():
     parser.add_argument("--key-prefix", default="")
     parser.add_argument("--hide", default="")
     parser.add_argument("--suggest-hide", default="", help="text shared by the body's hiding keys, e.g. _OFF")
+    parser.add_argument("--probe-group")
     parser.add_argument("--separate-faces", metavar="ATTRIBUTE:ID,ID")
     parser.add_argument("--bones", default="{}.{}")
     parser.add_argument("--no-render", action="store_true")
     parser.add_argument("--poses")
     parser.add_argument("--pose-file")
     parser.add_argument("--against", action="append", default=[])
+    parser.add_argument("--sync-key", nargs=3, action="append", default=[],
+                        metavar=("PEER", "BODY_KEY", "PEER_KEY"))
     parser.add_argument("--report", type=Path)
     parser.add_argument("--frame", nargs=4, type=float)
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
@@ -240,6 +305,7 @@ def main():
     peers = [bpy.data.objects[n] for n in dict.fromkeys(options.against)]
     if garment == body or any(p.type != "MESH" or p in (body, garment) for p in peers):
         parser.error("Use distinct mesh objects for body, garment and other layers")
+    targets = key_targets(parser, options, body, garment, peers)
     armature = garment.find_armature()
     reset(armature)
     bpy.context.view_layer.update()
@@ -254,7 +320,8 @@ def main():
     covered = covered_vertices(body, garment, outer, separate)
     report = {"source": bpy.data.filepath, "body": body.name, "garment": garment.name,
               "poses": poses, "bones": options.bones, "frame": options.frame, "show": options.show,
-              "hide": options.hide, "rest_covered": covered.copy(), "samples": []}
+              "hide": options.hide, "sync_key": options.sync_key,
+              "rest_covered": covered.copy(), "samples": []}
     print("COVERED", len(covered["POSE"]))
     openings = {"POSE": opening_vertices(garment)}
     if separate:
@@ -266,6 +333,23 @@ def main():
             region = "SEPARATE" if face.index in separate else "POSE"
             region_vertices[region].update(face.vertices)
         openings = {region: sorted(edges & vertices) for region, vertices in region_vertices.items()}
+    if options.probe_group:
+        group = body.vertex_groups.get(options.probe_group)
+        if group is None:
+            parser.error(f"Unknown body vertex group: {options.probe_group}")
+        probe_faces = [tuple(face.vertices) for face in body.data.polygons]
+        if evaluated(body)[2] != probe_faces:
+            parser.error("--probe-group requires unchanged body topology and vertex order")
+        # Keep the fixed comparison independent of first-hit assignment and hiding suggestions.
+        covered["PROBE"] = [v.index for v in body.data.vertices
+                            if any(g.group == group.index and g.weight > 0 for g in v.groups)]
+        if not covered["PROBE"]:
+            parser.error(f"Empty body vertex group: {options.probe_group}")
+        regions["PROBE"] = outer
+        openings["PROBE"] = opening_vertices(garment)
+        report["probe_group"] = group.name
+        report["probe_vertices"] = covered["PROBE"]
+        print("PROBE", group.name, len(covered["PROBE"]))
     if options.suggest_hide:
         report_hiding_keys(body, covered["POSE"], options.suggest_hide)
     body_keys = body.data.shape_keys.key_blocks if body.data.shape_keys else {}
@@ -276,12 +360,19 @@ def main():
             covered[region] = [index for index in covered[region] if not hidden[index]]
         body_keys[name].value = 1
 
-    def examine(label, view_names):
+    def examine(label, view_names, current=None):
         points, _, skin_faces = evaluated(body)
         cloth, _, faces = evaluated(garment)
+        if options.probe_group and skin_faces != probe_faces:
+            raise ValueError(f"Body topology changed during {label}")
         # A limb approaching from outside the rest coverage can cross any cloth face.
         tree = surface(cloth, faces)
         sample = {"label": label, "pairs": {}, "regions": {}}
+        if options.report or options.sync_key:
+            values = {item.name: active_keys(item) for item in [body, garment, *peers]}
+            sample["active_keys"] = values
+            if options.sync_key:
+                check_key_values(values, targets, current, label)
         for other in [body, *peers]:
             if other == body:
                 target = surface(points, skin_faces)
@@ -297,7 +388,10 @@ def main():
                 sample["regions"][region] = None
                 print(region, label, "UNMEASURED: no covered vertices")
                 continue
-            result = measure(points, cloth, faces, indices, covered[region], openings[region])
+            candidates = [] if options.report else None
+            result = measure(points, cloth, faces, indices, covered[region], openings[region], candidates)
+            if options.report:
+                sample.setdefault("candidates", {})[region] = candidates
             sample["regions"][region] = result
             print(region, label, result)
         if options.report:
@@ -308,13 +402,13 @@ def main():
     for label in labels:
         apply_pose(armature, poses[label], options.bones)
         examine(label, ("front_quarter", "back"))
-    for name in (n for n in options.keys.split(",") if n):
-        pairs = (body_keys[name], garment.data.shape_keys.key_blocks[options.key_prefix + name])
+    for name, mapping in targets.items():
+        pairs = [item.data.shape_keys.key_blocks[key] for item, key in mapping.items()]
         for key in pairs:
             key.value = 1
         for label in ("rest", "arms_down", "bend"):
             apply_pose(armature, poses[label], options.bones)
-            examine(f"{name}_{label}", ("front_quarter",) if label == "rest" else ())
+            examine(f"{name}_{label}", ("front_quarter",) if label == "rest" else (), name)
         for key in pairs:
             key.value = 0
     if options.report:
