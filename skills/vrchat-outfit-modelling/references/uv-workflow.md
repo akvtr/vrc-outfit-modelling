@@ -84,13 +84,13 @@ Texel Density (px/m) = 解像度R × √(UV面積 / 3D面積[m²])
 
 1. 単体パーツ:
    ```powershell
-   blender -b 03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 --python scripts/check_mesh.py -- \
-       --garment Top --tex-size 2048 --uv-image uv_top.png --strict
+   blender -b blend/03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 --python "$HOME/.claude/skills/vrchat-outfit-modelling/scripts/check_mesh.py" -- `
+       --garment Top --tex-size 2048 --uv-image checks/03B/uv/uv_top.png --strict
    ```
 2. 共有アトラス（複数分離パーツを非結合のまま一括検査）:
    ```powershell
-   blender -b 03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 --python scripts/check_mesh.py -- \
-       --garments Top,Jacket,Trim --kinds top,outer,trim --shared-uv --tex-size 2048 --uv-image uv_atlas.png --strict
+   blender -b blend/03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 --python "$HOME/.claude/skills/vrchat-outfit-modelling/scripts/check_mesh.py" -- `
+       --garments Top,Jacket,Trim --kinds top,outer,trim --shared-uv --tex-size 2048 --uv-image checks/03B/uv/uv_atlas.png --strict
    ```
    複数Materialスロットを持つオブジェクトで特定スロットのみ合わせる場合は `--uv-slot OBJECT INDEX` を併用する。
 

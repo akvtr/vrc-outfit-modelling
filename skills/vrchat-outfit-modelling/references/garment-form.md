@@ -16,7 +16,7 @@
 
 - **ゆとり量** = 同一断面の「服の内周 − 着用対象（上着ならインナー含む）の外周」。前中心・脇・後ろ中心の隙間も別に見る。
 - 透視のある参考画はピクセルを実寸換算せず、「肘が隠れる」「腰の一番細い位置で切り替える」など身体基準点との相対位置を優先する。
-- 全身・寄りの構図は `render_views.py --frame-file frame.json` で固定し、版を変えても中心・倍率をずらさない。
+- 全身・寄りの構図は `render_views.py --frame-file config/frame.json` で固定し、版を変えても中心・倍率をずらさない。
 
 ## 2. 題材別の下地作成（段階2）
 
@@ -44,7 +44,7 @@
 大きな垂れ方や自然なドレープを探るときに使う。ここでのClothは造形見本用であり、Unityでのリアルタイム揺れ（PhysBone）とは別物。
 
 1. **型紙と縫い辺**: 前後身頃・袖に分け、合印の頂点数を揃える。素体との初期交差を解消してから、接合対を面のない辺（Sewing Edge）で結ぶ。
-2. **ワールド1mスケール実行**: Unity FBX由来の0.01スケールではCloth物理が破綻するため、`simulate_cloth.py --body Body_base --garments Inner,Outer --preset cotton --frames 60 --out 03A_sim.blend` を使う（自動で1m複製→内層から順に凍結コライダー化→書き戻しを行う）。
+2. **ワールド1mスケール実行**: Unity FBX由来の0.01スケールではCloth物理が破綻するため、`simulate_cloth.py --body Body_base --garments Inner,Outer --preset cotton --frames 60 --out blend/03A_sim.blend` を使う（自動で1m複製→内層から順に凍結コライダー化→書き戻しを行う）。
 3. **素材調整**: 伸びすぎ→Tension上げ、斜め崩れ→Shear上げ、細かすぎる潰れ→Bending上げ。設定変更後は古いキャッシュを消して先頭から再計算する。
 4. **Cloth発散・貫通時のフォールバック基準**: Quality Steps上げ・衝突距離（`--collision-mm`）見直し・初期交差解消を2回試しても布が爆発・めり込み・極端な自己交差を起こす場合（硬い襟・深いプリーツ・厚手コート等）はClothを打ち切り、**直接モデリング＋スカルプトへ切り替える**。
 5. **見本確定と清掃**: 落ち着いたフレームをRest Pose見本として保存し、**不要なSewing Edge（ワイヤー辺）は必ず削除する**。仮ポーズ（`--pose-preview-dir`）の変形はRest Pose正本へ焼き込まない。

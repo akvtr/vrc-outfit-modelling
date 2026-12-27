@@ -38,7 +38,7 @@ Rest Pose・体型キー0で、胸の山と胸下の高さで見本（既存衣�
 #### 検証
 
 1. 段階3-Bでは、見本と同じ断面をワイヤーと斜め画像に照らす。密着部は頂部の尖り・胸下の食い込み・前中心の折れ、非密着部は胸下のゆとり・開口の輪郭・打ち合わせの重なりを確認する。
-2. 段階6では、腕下げ・腕前出しと、対応する胸部Shape Keysの両端・中間で同じ箇所を再確認する。断面と画像を `check_poses.py` の素体・層間の交差結果と照合する。潰れや伸びが局所に集中する場合は、該当姿勢を `--pose` で指定して `diagnose_topology.py --compare-rest` で列の位置を絞る。
+2. 段階6では、腕下げ・腕前出しと、対応する胸部Shape Keysの両端・中間で同じ箇所を再確認する。断面と画像を `check_poses.py` の素体・層間の交差結果と照合する。潰れや伸びが局所に集中する場合は、該当姿勢を `--pose` で指定して `diagnose_topology.py --out checks/06/topology --compare-rest` で列の位置を絞る。
 
 ### 開口部・縁・折り返し・裏地
 - 襟と袖ぐりは同心の輪を2〜3周回して胴の縦横へつなぐ（格子を途中で切った縁にしない）。**襟にも袖ぐりとは別に1周の輪を足す**。
@@ -85,7 +85,7 @@ Rest Pose・体型キー0で、胸の山と胸下の高さで見本（既存衣�
 
 ## 5. 境界・変形面の診断とワイヤーフレームへの問い
 
-`diagnose_topology.py --garment Part --out DIR [--folds] [--highlight-defects] [--compare-rest --pose arms_down --rig-profile rig.json]` で単体可視化する。
+`diagnose_topology.py --garment Part --out checks/05/topology [--folds] [--highlight-defects] [--compare-rest --pose arms_down --rig-profile config/rig.json]` で単体可視化する。
 - **ピンク辺**: 開口・境界辺（閉じるべき袖ぐり・股が途切れていないか確認）。
 - **オレンジ面**: 引き伸ばし面（均一な矩形の帯は除外済み）。
 - **青／赤／紫面（`--compare-rest`）**: 静止時比で圧縮（辺<70%または面積<50%）・伸長（辺>130%）・両方。

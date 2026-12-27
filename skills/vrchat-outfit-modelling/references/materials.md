@@ -45,8 +45,8 @@
 
 ## 4. 描画データ出力とテクスチャ生成手順
 
-1. `sculpt_folds.py --garments Top,Jacket --body Body_base --export-only --data paint.npz` でUV・法線・タンジェント・接触遮蔽・部品境界曲線を書き出す（補助シワを足す場合のみ `--design design.json --out folded.blend` を使用し、実行後に `check_mesh.py --strict` を再確認）。
-2. `bake_maps.py --low Top,Jacket --high Top_High,Jacket_High --body Body_base --out-dir textures --prefix Outfit --size 2048` で見本からNormal・AO・Curvatureを焼く。
+1. `sculpt_folds.py --garments Top,Jacket --body Body_base --export-only --data build/paint.npz` でUV・法線・タンジェント・接触遮蔽・部品境界曲線を書き出す（補助シワを足す場合のみ `--design config/design.json --out blend/04_folded.blend` を使用し、実行後に `check_mesh.py --strict` を再確認）。
+2. `bake_maps.py --low Top,Jacket --high Top_High,Jacket_High --body Body_base --out-dir build/bakes --prefix Outfit --size 2048` で見本からNormal・AO・Curvatureを焼く。
 3. 必要に応じて [画像生成と代替手順](image-generation.md) で原画・柄・MatCapを用意する。
-4. `uv run paint_garment.py --data paint.npz --paint paint.json --out textures/Outfit_Color.png --size 1024 --baked-normal textures/Outfit_BakedNormal.png --baked-ao textures/Outfit_BakedAO.png` で試作し、問題なければ最終解像度（2048〜4096px、VRAMは [limits.md](limits.md#2-テクスチャvramの概算式段階4での事前チェック用) で確認）でColorと `--maps` を出力する。
+4. `uv run paint_garment.py --data build/paint.npz --paint config/paint.json --out build/textures/Outfit_Color.png --size 1024 --baked-normal build/bakes/Outfit_BakedNormal.png --baked-ao build/bakes/Outfit_BakedAO.png` で試作し、問題なければ最終解像度（2048〜4096px、VRAMは [limits.md](limits.md#2-テクスチャvramの概算式段階4での事前チェック用) で確認）でColorと `--maps` を出力する。
 5. 縫い線・ステッチの継ぎ目（UVシーム両側の幅一致）、柄の縦横比（基準線からの距離と比率）、遠景での色面視認性、近景での縫製細部を確認し、[lilToonとモバイル質感](liltoon.md)（PBR案件はターゲットエンジン）へ進む。

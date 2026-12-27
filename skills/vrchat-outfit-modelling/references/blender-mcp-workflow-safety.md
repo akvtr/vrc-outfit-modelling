@@ -17,7 +17,7 @@ BlenderのPython実行（MCP・CLIとも）は誤操作を自動停止できず�
 ## 2. 標準CLIコマンド規約
 
 ```powershell
-blender -b "work/outfit/03B_game.blend" --factory-startup --disable-autoexec --python-exit-code 1 --python SCRIPT.py -- <args>
+blender -b "work/outfit/blend/03B_game.blend" --factory-startup --disable-autoexec --python-exit-code 1 --python SCRIPT.py -- <args>
 ```
 - `.blend`、`--factory-startup`、`--disable-autoexec`、`--python-exit-code 1` は `--python` より前に置く。
 - `--disable-autoexec` で埋め込みスクリプトの自動実行を防ぐ（信頼できるリグのPython Driverを検証するときのみ明示的に外す）。

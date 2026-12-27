@@ -25,7 +25,7 @@ VRChatアバター用衣装および汎用3Dモデル（リグ付き衣装・小
 |---|---|---|
 | プラム -Plum- | [plum.md](skills/vrchat-outfit-modelling/avatars/plum.md) | Tシャツで段階1〜8、振袖で揺れものの確認を試行。振袖は深いしゃがみと尻尾に貫通が残る |
 
-ほかのアバターは `measure_avatar.py --rig-profile-out rig.json` と [_template.md](skills/vrchat-outfit-modelling/avatars/_template.md) で実測値とボーン対応をそのまま追加できます。
+ほかのアバターは `measure_avatar.py --rig-profile-out config/rig.json` と [_template.md](skills/vrchat-outfit-modelling/avatars/_template.md) で実測値とボーン対応をそのまま追加できます。
 
 ## 必要なもの
 
@@ -56,10 +56,12 @@ Claude Codeに、対象アバター（または3Dモデル種別）、作りた�
 
 > PlumにタイトなTシャツを作って
 
+制作データは案件ごとに `work/<project>/` にまとめます。納品物は `deliverables/`、確認画像と検査結果は `checks/`、実行ログは `logs/` に分けます。詳細は [Skillの出力先ルール](skills/vrchat-outfit-modelling/SKILL.md#出力先の固定全工程共通) を参照してください。
+
 スクリプト単体実行の例（引数は各ファイル先頭を参照）：
 
 ```powershell
-blender -b 03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 `
+blender -b work/outfit/blend/03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 `
     --python skills\vrchat-outfit-modelling\scripts\check_mesh.py -- --garment Shirt --strict
 ```
 

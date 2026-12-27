@@ -19,7 +19,7 @@
 3. 素体から `skin_garment.py` で転送後、Weight Paintで支点は体側、先端は衣装側へ数ループかけて連続移行する。表地・裏地・縁飾りの対応点は同じ配分に揃える。硬い留め具は拡縮しない1ボーンへ1.0固定する。
 4. 再転送時は `skin_garment.py --preserve-bones Swing_ --clean-non-deform --check-symmetry` で衣装ボーンを保護し、残りの枠と重みを素体から補う。
 5. `check_mesh.py --check-weights --strict` で **未割当0・Deform影響4本以下・合計1.0・反対側ボーン汚染なし** を確認する。
-6. `diagnose_topology.py --compare-rest --rig-profile rig.json` で、静止時比の圧縮（青）・伸長（赤）・両方（紫）を補正前後で追跡する。一列だけ潰れるならウェイト遷移幅を広げ、橋渡し面が折れるなら節位置にループを移す。手動振り確認はボーン追従までとし、PhysBoneの遅れ・衝突・発振は段階8のPlay Modeで確認する。
+6. `diagnose_topology.py --out checks/05/topology --compare-rest --rig-profile config/rig.json` で、静止時比の圧縮（青）・伸長（赤）・両方（紫）を補正前後で追跡する。一列だけ潰れるならウェイト遷移幅を広げ、橋渡し面が折れるなら節位置にループを移す。手動振り確認はボーン追従までとし、PhysBoneの遅れ・衝突・発振は段階8のPlay Modeで確認する。
 
 ## 3. 段階6：揺れる布の分離測定と層間貫通
 

@@ -7,10 +7,11 @@
 複製プロジェクトの `Assets/Editor/` に `OutfitCheck.cs` をコピーし、**Unityエディタを閉じた状態**で実行する（描画にGPUが必要なため `-nographics` は付けない）。
 
 ```powershell
-Unity.exe -batchmode -quit -projectPath COPY_PROJECT -logFile outfit.log -executeMethod OutfitCheck.Run `
+$root = (Get-Location).Path  # Run from the project workspace root
+Unity.exe -batchmode -quit -projectPath "$root/unity/COPY_PROJECT" -logFile "$root/logs/08_unity_001.log" -executeMethod OutfitCheck.Run `
     -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx -body Body_base `
     -texture Assets/.../Outfit_Color.png -keys Breasts_big,Waist_slim -hide Chest_2_OFF `
-    -target PC -cull back -restPose T -toggleCheck 1 -outDir out_unity
+    -target PC -cull back -restPose T -toggleCheck 1 -outDir "$root/checks/08/unity"
 ```
 
 | 引数 | 用途とデフォルト |
