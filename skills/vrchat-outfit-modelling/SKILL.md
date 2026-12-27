@@ -186,7 +186,7 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 ## 7　FBXを書き出して照合する
 
 - Armature以外のModifierが残っていないことを再確認する。ボーン名とパーツ分離を保つ。開いた作業ファイルから直接書き出すと元のパスが混入し得る。単体またはパーツ別FBXは `export_garment.py` で空のセッションへ読み込み、必要なボーンと衣装だけを書き出す。
-- 複数メッシュを1つのFBXにする場合は、一括出力に対応した版を使うか、別途空のセッションへ全パーツと共通骨格を読み込み、全パーツで使うボーンと祖先を残す。再importで全オブジェクト名、三角形数、形状、面の向き、Material割り当て、UV座標、ウェイト、Shape Keysの変位、骨格とパス非混入を照合する。単体スクリプトの成功を一括照合の代わりにしない。
+- 複数メッシュを1つのFBXにする場合は、`export_garment.py` に全パーツをまとめて渡し、全パーツで使うボーンと祖先を残す。再importで全オブジェクト名、三角形数、形状、面の向き、Material割り当て、UV座標、ウェイト、Shape Keysの変位、骨格とパス非混入を照合する。単体スクリプトの成功を一括照合の代わりにしない。
 - **書き出すたびに再importの照合結果と次の値を報告する。** 単体では `REIMPORT matches` と `REPORT` を確認する。照合失敗や合計の上限超過があれば完成扱いにしない。
   - パーツごとのオブジェクト名・三角形数と、全パーツ合計の三角形数および衣装上限に対する割合
   - 分離パーツ数とMaterial数(全パーツで重複を除いた合計と、パーツごとのスロット数)。段階8も行う場合は、そこで実際のSkinnedMeshRenderer数を確認する。
@@ -209,6 +209,10 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 |---|---|
 | `scripts/measure_avatar.py` | 軸、単位、ボーン、メッシュ、Shape Keysの実測 |
 | `scripts/inspect_avatar.py` | 着用後のアバター全体の面数・ランク・ウェイト・リンク切れを検査 |
+| `scripts/simulate_cloth.py` | 複製で布の落ち方を試す |
+| `scripts/bake_maps.py` | 高密度モデルからNormal、AO、曲率をベイク |
+| `scripts/check_parts.py` | 複数パーツの種類別の密度と合算予算を概算。最終UV判定はcheck_mesh.pyで行う |
+| `scripts/check_layers.py` | 内側から順に隣接層の被覆と貫通を検査。面交差と固定頂点群はcheck_poses.pyで追う |
 | `scripts/render_views.py` | 固定構図での4方向の粘土色・セル調・ワイヤー撮影 |
 | `scripts/check_mesh.py` | トポロジー、密度、三角形数、自己交差、UV(範囲・重なり・反転・テクセル密度・余白・共有アトラス)検査 |
 | `scripts/diagnose_topology.py` | 境界・山谷・面の偏りの可視化、静止時に対する辺長と面積の変化、連結部分別の面数、部位間の共有辺・頂点の集計 |
@@ -218,6 +222,6 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 | `scripts/skin_garment.py` | ウェイトと体型用Shape Keysの転送 |
 | `scripts/check_poses.py` | 基本・追加姿勢と体型別の被覆、固定した頂点群、開口部、隣接層のキー同期、素体・隣接層との面交差の確認 |
 | `scripts/export_garment.py` | 衣装のFBX書き出しと再import照合 |
-| `scripts/OutfitCheck.cs` | Unityのバッチモードで仮Prefab作成、先頭メッシュの検査と撮影、PhysBoneの簡易確認 |
+| `scripts/OutfitCheck.cs` | Unityのバッチモードで仮Prefab作成、複数メッシュの検査と着脱撮影、PhysBoneの簡易確認 |
 
 配布版の同梱スクリプトは上の一覧を参照する。別途用意した補助ツールは用途と版を作業記録に残す。複数パーツの一括処理も、各工程で実際に検査された対象をログと照らし合わせる。

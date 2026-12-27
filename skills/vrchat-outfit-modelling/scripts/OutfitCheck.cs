@@ -1,22 +1,21 @@
-// Dresses an avatar with Modular Avatar, builds a processed copy, checks it and renders poses.
+// Dresses an avatar with Modular Avatar, builds a processed copy, checks all outfit parts and renders poses.
 // Copy into Assets/Editor of a disposable copy of the avatar's project, then run:
 //   Unity.exe -batchmode -quit -projectPath PROJECT -logFile LOG -executeMethod OutfitCheck.Run
-//     -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx -extra Assets/.../Shorts.fbx
-//     [-texture Assets/.../Color.png]
-//     -body Body_base -keys A,B -keyPrefix TShirt_ -hide X_OFF -disable Bra -outDir DIR
-//     [-ownRoots CapeRoot,SkirtRoot] [-play 1]
+//     -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx [-extra Assets/.../Shorts.fbx]
+//     [-texture Assets/.../Color.png | -textures Top=Assets/.../Top_Color.png,Jacket=Assets/.../Jacket_Color.png]
+//     -body Body_base -keys A,B [-keyPrefix TShirt_] -hide X_OFF -disable Bra -outDir DIR
+//     [-ownRoots CapeRoot,SkirtRoot] [-toggleCheck 1] [-hideParts Jacket,Ribbon]
+//     [-colorSize 2048] [-mapSize 2048] [-bsNormals none|calc|import] [-play 1]
 // -ownRoots names unique, disjoint garment-only subtrees under Merge Armature.
-// First use the FBX to create the prefab. Add PhysBones and colliders to the prefab, then
-// pass that .prefab as -outfit to test the saved setup without recreating materials or sync.
+// First use the FBX to create the prefab. Add PhysBones, colliders and MA Mesh Settings to the prefab,
+// then pass that .prefab as -outfit to test the saved setup without recreating materials or sync.
 // With -play 1 omit -quit. Each declared root must drive a PhysBone. The processed scene
 // stays in the disposable project's Assets folder. Inspect play_*.png even on success.
+// With -toggleCheck 1 each separated part (or those listed in -hideParts) is individually disabled
+// and photographed from front and back to verify no holes, clipping, or baked shadow ghosts remain.
 // Do not pass -nographics: the renders need a GPU. -extra is a preview garment and is not saved.
-// With -texture the outfit gets a cel material: tinted shadows, rim light and an outline in the cloth's own hue.
-// If that file is X_Color.png, the maps beside it from paint_garment.py --maps are used too, and
-// X_FoilMatCap.png, a metal MatCap you supply, is shown where X_Foil.png is white.
-// Treat RESULT ok as a batch check. Automatic sync, shape-key captures and mesh checks target the
-// first renderer. Captures drive both shape keys directly and Play Mode disables the Animator.
-// Check body-driven animation, the saved materials and all renderers using unity-verification.md.
+// If a texture ends with _Color.png, companion maps beside it from paint_garment.py --maps are used:
+// _Normal, _ShadowColor, _AO, _Foil + _FoilMatCap, optional _Knit (only if present), and optional _OutlineWidthMask.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -38,7 +37,9 @@ public static class OutfitCheck
     private const float AngleTolerance = 0.5f;
     private const int ImageSize = 1400;
     private const int BothSides = 0;
-    private const int TextureSize = 4096;
+    private const int DefaultColorSize = 2048;
+    private const int DefaultMapSize = 2048;
+    private const int KnitTextureSize = 512;
     private const float FullView = 0.42f;
     private const float CloseView = 0.17f;
     private const float CloseLift = 0.10f;
@@ -50,7 +51,6 @@ public static class OutfitCheck
     private static readonly Color SecondShadow = new Color(0.66f, 0.64f, 0.85f);
     private static readonly Color RimLight = new Color(0.70f, 0.67f, 0.90f, 0.35f);
     private static readonly Color OutlineTint = new Color(0.52f, 0.44f, 0.60f);
-    // With a painted shadow texture, the first shadow needs no extra tint.
     private static readonly Color DeepShadowOverMap = new Color(0.72f, 0.62f, 0.86f);
     private static readonly Color ShadowEdge = new Color(0.85f, 0.35f, 0.50f);
     private static readonly Color WarmRim = new Color(1.0f, 0.66f, 0.78f, 0.28f);
@@ -63,8 +63,23 @@ public static class OutfitCheck
         return index >= 0 && index + 1 < arguments.Length ? arguments[index + 1] : fallback;
     }
 
+    private static int IntArgument(string name, int fallback) =>
+        int.TryParse(Argument(name), out var parsed) && parsed > 0 ? parsed : fallback;
+
     private static string[] List(string name) =>
         Argument(name).Split(',').Where(value => value.Length > 0).ToArray();
+
+    private static Dictionary<string, string> TextureMap()
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in List("textures"))
+        {
+            var split = entry.IndexOf('=');
+            if (split > 0 && split + 1 < entry.Length)
+                map[entry.Substring(0, split).Trim()] = entry.Substring(split + 1).Trim();
+        }
+        return map;
+    }
 
     private static void Report(string text) => Debug.Log("OUTFIT " + text);
 
@@ -94,23 +109,28 @@ public static class OutfitCheck
         var prefab = outfitPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase);
         var outfit = prefab
             ? (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(outfitPath), avatar.transform)
-            : Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"));
-        var cloth = outfit.GetComponentInChildren<SkinnedMeshRenderer>();
+            : Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"), TextureMap());
+        var cloths = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        if (cloths.Length == 0) throw new Exception("Outfit contains no SkinnedMeshRenderer: " + outfitPath);
         if (!prefab)
         {
-            Synchronize(cloth, body, List("keys"), Argument("keyPrefix"));
+            Synchronize(cloths, body, List("keys"), Argument("keyPrefix"));
             PrefabUtility.SaveAsPrefabAsset(outfit, Path.ChangeExtension(outfitPath, ".prefab"));
         }
         foreach (var path in List("extra")) Dress(avatar, path, new Color(0.12f, 0.12f, 0.14f));
-        var ownBones = CompareBones(outfit, cloth);
+        var ownBones = CompareBones(outfit, cloths);
 
-        var clothName = cloth.name;
+        var clothNames = cloths.Select(c => c.name).ToArray();
+        var clothSet = new HashSet<string>(clothNames);
         // The build step refuses prefab instances; a clone has none.
         var source = avatar;
         avatar = Object.Instantiate(source);
         source.SetActive(false);
         AvatarProcessor.ProcessAvatar(avatar);
-        var built = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(r => r.name == clothName);
+        var built = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+            .Where(r => clothSet.Contains(r.name)).ToArray();
+        if (built.Length != clothNames.Length)
+            Problem("built SkinnedMeshRenderer count mismatch: expected " + clothNames.Length + " got " + built.Length);
         body = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(r => r.name == Argument("body"));
         CheckBuilt(avatar, built, body);
         CheckOwnBones(avatar, built, ownBones, play);
@@ -122,7 +142,7 @@ public static class OutfitCheck
         var scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/OutfitCheck.unity");
         if (!EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), scenePath))
             throw new IOException("Failed to save " + scenePath);
-        SessionState.SetString(PlayKey, clothName);
+        SessionState.SetString(PlayKey, string.Join(",", clothNames));
         EditorApplication.EnterPlaymode();
     }
 
@@ -139,35 +159,91 @@ public static class OutfitCheck
         else renderer.SetBlendShapeWeight(index, value);
     }
 
-    private static GameObject Dress(GameObject avatar, string path, Color color, string texture = "")
+    private static int FindClothKeyIndex(SkinnedMeshRenderer cloth, string key, string prefix)
     {
-        var importer = (ModelImporter)AssetImporter.GetAtPath(path);
-        var configured = importer.isReadable && !importer.importCameras && !importer.importLights && !importer.importAnimation;
-        importer.isReadable = true;
-        importer.importCameras = importer.importLights = importer.importAnimation = false;
-        if (!configured) importer.SaveAndReimport();
-        var outfit = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(path));
-        outfit.transform.SetParent(avatar.transform, false);
+        var prefixed = cloth.sharedMesh.GetBlendShapeIndex(prefix + key);
+        return prefixed >= 0 ? prefixed : cloth.sharedMesh.GetBlendShapeIndex(key);
+    }
+
+    private static ModelImporterNormals ParseBlendShapeNormals()
+    {
+        switch (Argument("bsNormals", "none").ToLowerInvariant())
+        {
+            case "calc": return ModelImporterNormals.Calculate;
+            case "import": return ModelImporterNormals.Import;
+            default: return ModelImporterNormals.None;
+        }
+    }
+
+    private static Material CreateOutfitMaterial(string assetPath, Color color, string texture)
+    {
         var material = new Material(Shader.Find("lilToon")) { color = color };
         // An open garment shows its inside through the collar and sleeves.
         material.SetInt("_Cull", BothSides);
         // Flat colour hides dents and shape changes.
         material.SetFloat("_UseShadow", 1);
-        if (texture.Length > 0) ApplyCelStyle(material, texture);
-        AssetDatabase.CreateAsset(material, Path.ChangeExtension(path, ".mat"));
-        foreach (var renderer in outfit.GetComponentsInChildren<SkinnedMeshRenderer>())
-            renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => material).ToArray();
+        if (!string.IsNullOrEmpty(texture)) ApplyCelStyle(material, texture);
+        AssetDatabase.CreateAsset(material, assetPath);
+        return material;
+    }
+
+    private static GameObject Dress(GameObject avatar, string path, Color color,
+                                    string texture = "", Dictionary<string, string> perPartTextures = null)
+    {
+        var importer = (ModelImporter)AssetImporter.GetAtPath(path);
+        var bsNormals = ParseBlendShapeNormals();
+        var configured = importer.isReadable && !importer.importCameras && !importer.importLights
+                         && !importer.importAnimation && importer.importBlendShapeNormals == bsNormals;
+        importer.isReadable = true;
+        importer.importCameras = importer.importLights = importer.importAnimation = false;
+        // BlendShape Normals = None avoids creased lighting seams on anime toon outfits during body morphs.
+        importer.importBlendShapeNormals = bsNormals;
+        if (!configured) importer.SaveAndReimport();
+        var outfit = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(path));
+        outfit.transform.SetParent(avatar.transform, false);
+
+        var renderers = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        if (perPartTextures != null && perPartTextures.Count > 0)
+        {
+            var dir = Path.GetDirectoryName(path);
+            var fallback = !string.IsNullOrEmpty(texture)
+                ? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture)
+                : null;
+            foreach (var renderer in renderers)
+            {
+                Material mat;
+                if (perPartTextures.TryGetValue(renderer.name, out var partTex))
+                {
+                    var matPath = Path.Combine(dir ?? "Assets", renderer.name + ".mat").Replace("\\", "/");
+                    mat = CreateOutfitMaterial(matPath, color, partTex);
+                }
+                else
+                {
+                    fallback = fallback ?? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, "");
+                    mat = fallback;
+                }
+                renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => mat).ToArray();
+            }
+        }
+        else
+        {
+            var material = CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture);
+            foreach (var renderer in renderers)
+                renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => material).ToArray();
+        }
+
         SetupOutfitMethod().Invoke(null, new object[] { outfit });
         var merge = outfit.GetComponentInChildren<ModularAvatarMergeArmature>();
         if (merge == null) throw new Exception("Setup Outfit did not add Merge Armature to " + path);
-        Report("SETUP " + outfit.name + " target '" + merge.mergeTarget.referencePath + "' prefix '" + merge.prefix
-               + "' suffix '" + merge.suffix + "'");
+        Report("SETUP " + outfit.name + " parts " + renderers.Length + " target '" + merge.mergeTarget.referencePath
+               + "' prefix '" + merge.prefix + "' suffix '" + merge.suffix + "'");
         return outfit;
     }
 
     private static void ApplyCelStyle(Material material, string path)
     {
-        var texture = LoadTexture(path, true);
+        var colorSize = IntArgument("colorSize", DefaultColorSize);
+        var texture = LoadTexture(path, true, false, colorSize);
         material.shader = Shader.Find("Hidden/lilToonOutline");
         material.color = Color.white;
         material.SetTexture("_MainTex", texture);
@@ -191,13 +267,13 @@ public static class OutfitCheck
         if (path.EndsWith(ColorSuffix)) ApplyMaps(material, path.Substring(0, path.Length - ColorSuffix.Length));
     }
 
-    private static Texture2D LoadTexture(string path, bool isColor, bool isNormal = false)
+    private static Texture2D LoadTexture(string path, bool isColor, bool isNormal, int maxSize)
     {
         var importer = AssetImporter.GetAtPath(path) as TextureImporter;
         if (importer == null) return null;
         importer.textureType = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
         importer.sRGBTexture = isColor;
-        importer.maxTextureSize = TextureSize;
+        importer.maxTextureSize = maxSize;
         // VRChat rejects avatars whose mipmapped textures do not stream.
         importer.mipmapEnabled = importer.streamingMipmaps = true;
         importer.textureCompression = TextureImporterCompression.CompressedHQ;
@@ -209,13 +285,17 @@ public static class OutfitCheck
 
     private static void ApplyMaps(Material material, string stem)
     {
-        var normal = LoadTexture(stem + "_Normal.png", false, true);
+        var colorSize = IntArgument("colorSize", DefaultColorSize);
+        var mapSize = IntArgument("mapSize", DefaultMapSize);
+
+        var normal = LoadTexture(stem + "_Normal.png", false, true, mapSize);
         if (normal != null)
         {
             material.SetFloat("_UseBumpMap", 1);
             material.SetTexture("_BumpMap", normal);
         }
-        var knit = LoadTexture(stem + "_Knit.png", false, true);
+        // Only apply knit bumps when X_Knit.png was explicitly generated for knit/jersey fabric.
+        var knit = LoadTexture(stem + "_Knit.png", false, true, KnitTextureSize);
         if (knit != null)
         {
             material.SetFloat("_UseBump2ndMap", 1);
@@ -223,7 +303,7 @@ public static class OutfitCheck
             material.SetTextureScale("_Bump2ndMap", Vector2.one * KnitTiling);
             material.SetFloat("_Bump2ndScale", KnitStrength);
         }
-        var shadow = LoadTexture(stem + "_ShadowColor.png", true);
+        var shadow = LoadTexture(stem + "_ShadowColor.png", true, false, colorSize);
         if (shadow != null)
         {
             material.SetTexture("_ShadowColorTex", shadow);
@@ -238,10 +318,13 @@ public static class OutfitCheck
             material.SetFloat("_RimBlur", 0.55f);
             material.SetFloat("_RimNormalStrength", 0.4f);
         }
-        var occlusion = LoadTexture(stem + "_AO.png", false);
+        var occlusion = LoadTexture(stem + "_AO.png", false, false, mapSize);
         if (occlusion != null) material.SetTexture("_ShadowBorderMask", occlusion);
-        var foil = LoadTexture(stem + "_Foil.png", false);
-        var metal = LoadTexture(stem + "_FoilMatCap.png", true);
+        var outlineMask = LoadTexture(stem + "_OutlineWidthMask.png", false, false, mapSize);
+        if (outlineMask != null) material.SetTexture("_OutlineWidthMask", outlineMask);
+
+        var foil = LoadTexture(stem + "_Foil.png", false, false, mapSize);
+        var metal = LoadTexture(stem + "_FoilMatCap.png", true, false, mapSize);
         if (foil == null || metal == null) return;
         material.SetFloat("_UseMatCap", 1);
         material.SetTexture("_MatCapTex", metal);
@@ -258,29 +341,51 @@ public static class OutfitCheck
         Type.GetType("nadena.dev.modular_avatar.core.editor.SetupOutfit, nadena.dev.modular-avatar.core.editor", true)
             .GetMethod("SetupOutfitUI");
 
-    private static void Synchronize(SkinnedMeshRenderer cloth, SkinnedMeshRenderer body, string[] keys, string prefix)
+    private static void Synchronize(SkinnedMeshRenderer[] cloths, SkinnedMeshRenderer body, string[] keys, string prefix)
     {
         if (keys.Length == 0) return;
-        var sync = cloth.gameObject.AddComponent<ModularAvatarBlendshapeSync>();
-        foreach (var key in keys)
+        var matched = new HashSet<string>();
+        foreach (var cloth in cloths)
         {
-            if (cloth.sharedMesh.GetBlendShapeIndex(prefix + key) < 0) Problem("garment lacks " + prefix + key);
-            var reference = new AvatarObjectReference();
-            reference.Set(body.gameObject);
-            sync.Bindings.Add(new BlendshapeBinding
-                { ReferenceMesh = reference, Blendshape = key, LocalBlendshape = prefix + key });
+            var bindings = new List<BlendshapeBinding>();
+            foreach (var key in keys)
+            {
+                var idx = FindClothKeyIndex(cloth, key, prefix);
+                if (idx < 0) continue;
+                var localName = cloth.sharedMesh.GetBlendShapeName(idx);
+                var reference = new AvatarObjectReference();
+                reference.Set(body.gameObject);
+                bindings.Add(new BlendshapeBinding
+                    { ReferenceMesh = reference, Blendshape = key, LocalBlendshape = localName });
+                matched.Add(key);
+            }
+            if (bindings.Count == 0) continue;
+            var sync = cloth.gameObject.AddComponent<ModularAvatarBlendshapeSync>();
+            sync.Bindings.AddRange(bindings);
+            Report("SYNC " + cloth.name + " keys " + string.Join(",", bindings.Select(b => b.LocalBlendshape)));
         }
+        foreach (var key in keys)
+            if (!matched.Contains(key)) Problem("no outfit part carries Shape Key " + prefix + key + " or " + key);
     }
 
-    private static HashSet<Transform> WeightedBones(SkinnedMeshRenderer cloth)
+    private static HashSet<Transform> WeightedBones(SkinnedMeshRenderer[] cloths)
     {
-        var bones = cloth.bones;
-        return cloth.sharedMesh.boneWeights.SelectMany(w => new[]
-            { (w.boneIndex0, w.weight0), (w.boneIndex1, w.weight1), (w.boneIndex2, w.weight2), (w.boneIndex3, w.weight3) })
-            .Where(pair => pair.Item2 > 0).Select(pair => bones[pair.Item1]).Where(t => t != null).ToHashSet();
+        var result = new HashSet<Transform>();
+        foreach (var cloth in cloths)
+        {
+            var bones = cloth.bones;
+            foreach (var w in cloth.sharedMesh.boneWeights)
+            {
+                if (w.weight0 > 0 && bones[w.boneIndex0] != null) result.Add(bones[w.boneIndex0]);
+                if (w.weight1 > 0 && bones[w.boneIndex1] != null) result.Add(bones[w.boneIndex1]);
+                if (w.weight2 > 0 && bones[w.boneIndex2] != null) result.Add(bones[w.boneIndex2]);
+                if (w.weight3 > 0 && bones[w.boneIndex3] != null) result.Add(bones[w.boneIndex3]);
+            }
+        }
+        return result;
     }
 
-    private static Dictionary<string, bool> CompareBones(GameObject outfit, SkinnedMeshRenderer cloth)
+    private static Dictionary<string, bool> CompareBones(GameObject outfit, SkinnedMeshRenderer[] cloths)
     {
         var merge = outfit.GetComponentInChildren<ModularAvatarMergeArmature>();
         if (merge == null) throw new Exception("Outfit requires Merge Armature");
@@ -288,7 +393,7 @@ public static class OutfitCheck
         var targets = target.GetComponentsInChildren<Transform>(true).GroupBy(t => t.name).ToDictionary(g => g.Key, g => g.First());
         var bones = merge.transform.GetComponentsInChildren<Transform>(true).Where(t => t != merge.transform).ToArray();
         var own = new Dictionary<string, bool>();
-        var weighted = WeightedBones(cloth);
+        var weighted = WeightedBones(cloths);
         foreach (var name in List("ownRoots"))
         {
             var roots = bones.Where(t => t.name == name).ToArray();
@@ -328,10 +433,10 @@ public static class OutfitCheck
         return i >= 0 && Guid.TryParse(bone.name.Substring(i + 1), out _) ? bone.name.Substring(0, i) : bone.name;
     }
 
-    private static void CheckOwnBones(GameObject avatar, SkinnedMeshRenderer cloth, Dictionary<string, bool> own, bool play)
+    private static void CheckOwnBones(GameObject avatar, SkinnedMeshRenderer[] cloths, Dictionary<string, bool> own, bool play)
     {
         var built = avatar.GetComponentsInChildren<Transform>(true).ToLookup(BoneName);
-        var weighted = WeightedBones(cloth);
+        var weighted = WeightedBones(cloths);
         var physics = avatar.GetComponentsInChildren<VRCPhysBone>(true);
         var roots = List("ownRoots");
         foreach (var expected in own)
@@ -358,52 +463,78 @@ public static class OutfitCheck
         Report("BUILT garment-only transforms " + own.Count);
     }
 
-    private static void CheckBuilt(GameObject avatar, SkinnedMeshRenderer cloth, SkinnedMeshRenderer body)
+    private static void CheckBuilt(GameObject avatar, SkinnedMeshRenderer[] cloths, SkinnedMeshRenderer body)
     {
-        if (cloth.bones.Any(bone => bone == null)) Problem("the built garment has missing bones");
         var bodyBones = new HashSet<Transform>(body.bones.Where(bone => bone != null));
-        var used = WeightedBones(cloth).ToArray();
-        var separate = used.Where(bone => !bodyBones.Contains(bone)).Select(bone => bone.name).ToArray();
-        Report("BUILT bones in use " + used.Length + " not shared with the body: " + string.Join(", ", separate));
-        Report("BUILT triangles " + cloth.sharedMesh.triangles.Length / 3 + " bounds " + cloth.bounds.size);
-
-        var path = AnimationUtility.CalculateTransformPath(cloth.transform, avatar.transform);
         var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
-        var animated = descriptor.baseAnimationLayers.Select(layer => layer.animatorController as AnimatorController)
-            .Where(controller => controller != null).SelectMany(controller => controller.animationClips).Distinct()
-            .SelectMany(clip => AnimationUtility.GetCurveBindings(clip)).Where(binding => binding.path == path)
-            .Select(binding => binding.propertyName).Distinct().ToArray();
-        Report("BUILT animated garment properties: " + string.Join(", ", animated));
+        var clips = descriptor.baseAnimationLayers.Select(layer => layer.animatorController as AnimatorController)
+            .Where(controller => controller != null).SelectMany(controller => controller.animationClips).Distinct().ToArray();
+        var totalTriangles = 0;
+        var uniqueMaterials = new HashSet<Material>();
+        var anchors = new HashSet<Transform>();
+
+        foreach (var cloth in cloths)
+        {
+            if (cloth.bones.Any(bone => bone == null)) Problem("the built garment " + cloth.name + " has missing bones");
+            var tris = cloth.sharedMesh.triangles.Length / 3;
+            totalTriangles += tris;
+            foreach (var mat in cloth.sharedMaterials)
+                if (mat != null) uniqueMaterials.Add(mat);
+            anchors.Add(cloth.probeAnchor);
+            var path = AnimationUtility.CalculateTransformPath(cloth.transform, avatar.transform);
+            var animated = clips.SelectMany(clip => AnimationUtility.GetCurveBindings(clip))
+                .Where(binding => binding.path == path).Select(binding => binding.propertyName).Distinct().ToArray();
+            Report("BUILT_PART " + cloth.name + " triangles " + tris + " bounds " + cloth.bounds.size
+                   + " anchor " + (cloth.probeAnchor != null ? cloth.probeAnchor.name : "none")
+                   + " animated [" + string.Join(", ", animated) + "]");
+        }
+        var used = WeightedBones(cloths).ToArray();
+        var separate = used.Where(bone => !bodyBones.Contains(bone)).Select(bone => bone.name).ToArray();
+        Report("BUILT parts " + cloths.Length + " total_triangles " + totalTriangles
+               + " unique_materials " + uniqueMaterials.Count + " bones_in_use " + used.Length
+               + " not shared with the body: " + string.Join(", ", separate));
+        if (cloths.Length > 1 && (anchors.Contains(null) || anchors.Count > 1))
+            Report("NOTE multiple SkinnedMeshRenderers lack a unified Probe Anchor; set MA Mesh Settings on the Prefab");
     }
 
-    private const string PlayKey = "OutfitCheck.PlayCloth";
+    private static Bounds CombinedBounds(SkinnedMeshRenderer[] cloths)
+    {
+        var bounds = cloths[0].bounds;
+        for (var i = 1; i < cloths.Length; i++) bounds.Encapsulate(cloths[i].bounds);
+        return bounds;
+    }
+
+    private const string PlayKey = "OutfitCheck.PlayCloths";
 
     // Register on each script load so projects with or without Domain Reload use the same callback.
     [InitializeOnLoadMethod]
     private static void RegisterPlayCheck() => EditorApplication.playModeStateChanged += state =>
     {
-        var name = SessionState.GetString(PlayKey, "");
-        if (name.Length == 0 || state != PlayModeStateChange.EnteredPlayMode) return;
+        var raw = SessionState.GetString(PlayKey, "");
+        if (raw.Length == 0 || state != PlayModeStateChange.EnteredPlayMode) return;
         SessionState.EraseString(PlayKey);
         try
         {
+            var names = new HashSet<string>(raw.Split(',').Where(v => v.Length > 0));
             var avatar = Object.FindObjectsOfType<VRCAvatarDescriptor>().Single(d => d.isActiveAndEnabled).gameObject;
-            var cloth = avatar.GetComponentsInChildren<SkinnedMeshRenderer>().Single(r => r.name == name);
+            var cloths = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(r => names.Contains(r.name)).ToArray();
+            if (cloths.Length == 0) throw new Exception("No built outfit SkinnedMeshRenderers found in Play Mode");
             Time.captureFramerate = 60;
-            Report("PLAY manager " + (PhysBoneManager.Inst != null));
+            Report("PLAY manager " + (PhysBoneManager.Inst != null) + " parts " + cloths.Length);
             if (PhysBoneManager.Inst == null) throw new Exception("PhysBone manager unavailable");
-            Render(avatar, cloth, null, Argument("outDir"), true);
+            Render(avatar, cloths, null, Argument("outDir"), true);
         }
         catch (Exception ex) { Problem(ex.ToString()); Finish(); }
     };
 
-    private static void Render(GameObject avatar, SkinnedMeshRenderer cloth, SkinnedMeshRenderer body, string outDir, bool play = false)
+    private static void Render(GameObject avatar, SkinnedMeshRenderer[] cloths, SkinnedMeshRenderer body,
+                               string outDir, bool play = false)
     {
         var animator = avatar.GetComponent<Animator>();
         var bones = Enum.GetValues(typeof(HumanBodyBones)).Cast<HumanBodyBones>().Where(b => b != HumanBodyBones.LastBone)
             .Select(b => (b, t: animator.GetBoneTransform(b))).Where(p => p.t != null).ToDictionary(p => p.b, p => p.t);
         var rest = bones.ToDictionary(p => p.Key, p => p.Value.localRotation);
-        foreach (var renderer in avatar.GetComponentsInChildren<SkinnedMeshRenderer>())
+        foreach (var renderer in avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
             renderer.forceMatrixRecalculationPerRender = true;
             renderer.updateWhenOffscreen = true;
@@ -420,7 +551,7 @@ public static class OutfitCheck
         camera.nearClipPlane = 0.01f;
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color(0.8f, 0.8f, 0.8f);
-        var center = cloth.bounds.center;
+        var center = CombinedBounds(cloths).center;
 
         // (bone, world axis, degrees); the avatar stands in T-pose facing +Z, its left arm along -X.
         float amount = 1;
@@ -444,12 +575,25 @@ public static class OutfitCheck
             ["arms_down"] = () => Arms(Vector3.forward, 8, 62),
             ["arms_up"] = () => Arms(Vector3.forward, -20, -50),
             ["arms_forward"] = () => Arms(Vector3.up, 12, 70),
+            ["elbows_bent"] = () =>
+            {
+                Arms(Vector3.forward, 8, 65);
+                Pair(HumanBodyBones.LeftLowerArm, HumanBodyBones.RightLowerArm, Vector3.right, -115, 1);
+            },
             ["squat"] = () =>
             {
                 Pair(HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg, Vector3.right, -95, 1);
                 Pair(HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg, Vector3.right, 110, 1);
                 Turn(HumanBodyBones.Spine, Vector3.right, 20);
                 Arms(Vector3.forward, 0, 50);
+            },
+            ["sit"] = () =>
+            {
+                Pair(HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg, Vector3.right, -95, 1);
+                Pair(HumanBodyBones.LeftLowerLeg, HumanBodyBones.RightLowerLeg, Vector3.right, 95, 1);
+                Turn(HumanBodyBones.Spine, Vector3.right, 10);
+                Arms(Vector3.forward, 6, 58);
+                Pair(HumanBodyBones.LeftLowerArm, HumanBodyBones.RightLowerArm, Vector3.right, -75, 1);
             },
             ["twist"] = () =>
             {
@@ -491,7 +635,6 @@ public static class OutfitCheck
             poses["spin"] = () => Arms(Vector3.forward, 5, 45);
             var sequence = poses.ToArray();
             var height = bones[HumanBodyBones.Head].position.y;
-            // Leave room above the head for raised sleeves and below the hips for long hems.
             center = Vector3.up * height * 0.70f;
             camera.orthographicSize = height * 0.82f;
             int index = 0, frame = 0, last = -1;
@@ -533,7 +676,6 @@ public static class OutfitCheck
                     avatar.transform.rotation = Quaternion.identity;
                     amount = Mathf.Clamp01(frame / 30f);
                     pose.Value();
-                    // Capture during the turn so inertia is visible even after the arms settle.
                     if (pose.Key == "spin")
                         avatar.transform.rotation = Quaternion.AngleAxis((frame + 1 - settleFrames) * 6f, Vector3.up);
                     frame++;
@@ -549,6 +691,7 @@ public static class OutfitCheck
             pose.Value();
             Shoot(pose.Key + "_front", 30);
             Shoot(pose.Key + "_back", 180);
+            if (pose.Key == "elbows_bent" || pose.Key == "sit") Shoot(pose.Key + "_side", 90);
         }
         foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
         poses["arms_down"]();
@@ -560,19 +703,46 @@ public static class OutfitCheck
         Shoot("close_back", 180);
         center -= Vector3.up * CloseLift;
         camera.orthographicSize = FullView;
+
+        var prefix = Argument("keyPrefix");
         foreach (var key in List("keys"))
         {
             var bodyIndex = body.sharedMesh.GetBlendShapeIndex(key);
-            var clothIndex = cloth.sharedMesh.GetBlendShapeIndex(Argument("keyPrefix") + key);
             var bodyRest = bodyIndex < 0 ? 0 : body.GetBlendShapeWeight(bodyIndex);
-            var clothRest = clothIndex < 0 ? 0 : cloth.GetBlendShapeWeight(clothIndex);
+            var saved = new List<(SkinnedMeshRenderer cloth, int index, float rest)>();
             SetKey(body, key, 100);
-            SetKey(cloth, Argument("keyPrefix") + key, 100);
+            foreach (var cloth in cloths)
+            {
+                var idx = FindClothKeyIndex(cloth, key, prefix);
+                if (idx < 0) continue;
+                saved.Add((cloth, idx, cloth.GetBlendShapeWeight(idx)));
+                cloth.SetBlendShapeWeight(idx, 100);
+            }
             Shoot(key + "_front", 30);
             Shoot(key + "_side", 90);
-            SetKey(body, key, bodyRest);
-            SetKey(cloth, Argument("keyPrefix") + key, clothRest);
+            if (bodyIndex >= 0) body.SetBlendShapeWeight(bodyIndex, bodyRest);
+            foreach (var item in saved) item.cloth.SetBlendShapeWeight(item.index, item.rest);
         }
+
+        // Verify per-part Active ON/OFF visibility without menu toggles.
+        var hideList = List("hideParts");
+        if (Argument("toggleCheck") == "1" || hideList.Length > 0)
+        {
+            foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
+            poses["arms_down"]();
+            var targets = hideList.Length > 0
+                ? cloths.Where(c => hideList.Contains(c.name)).ToArray()
+                : (cloths.Length > 1 ? cloths : Array.Empty<SkinnedMeshRenderer>());
+            foreach (var part in targets)
+            {
+                var wasActive = part.gameObject.activeSelf;
+                part.gameObject.SetActive(false);
+                Shoot("without_" + part.name + "_front", 25);
+                Shoot("without_" + part.name + "_back", 180);
+                part.gameObject.SetActive(wasActive);
+            }
+        }
+
         // The saved scene must start in the original pose to avoid applying angles twice.
         foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
         Object.DestroyImmediate(camera.gameObject);
