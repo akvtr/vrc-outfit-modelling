@@ -1,26 +1,17 @@
 """Export mesh data for paint_garment.py, and optionally add designed auxiliary folds.
 
 Export only (recommended after Stage 3-A/3-B sculpting/baking, supports multiple separated parts):
-  blender -b retopo.blend --factory-startup --python-exit-code 1 --python sculpt_folds.py -- \
+  blender -b retopo.blend --factory-startup --disable-autoexec --python-exit-code 1 --python sculpt_folds.py -- \
       --garments Top,Jacket --body Body_base --export-only --data paint.npz
 
 Add auxiliary folds and export (single or multiple parts):
-  blender -b details.blend --factory-startup --python-exit-code 1 --python sculpt_folds.py -- \
+  blender -b details.blend --factory-startup --disable-autoexec --python-exit-code 1 --python sculpt_folds.py -- \
       --garment Shirt --body Body_base --design design.json --out folded.blend --data paint.npz
 
-Each mesh may carry an integer face attribute "uv_part" telling cloth panels from trims; if
-omitted, each garment object gets its index (0, 1, ...) as its part id.
-design.json:
-  "shell_parts": [0, 1]          parts that form the outer cloth; trims follow them
-  "spaces": {"torso": {"origin": [x,y,z], "axis": [0,0,1], "zero": [0,-1,0], "reach": 0.5}}
-  "folds": [{"space": "torso", "points": [[degrees, along], ...], "width": m, "depth": m,
-             "side": 1 or -1, "fade": [start, end]}]
-  "curves": {"name": {"point": [x,y,z], "normal": [x,y,z], "min": [..], "max": [..]}}
-Instead of "space" and "points", a fold may give "path": [[x,y,z], ...], for a ridge that must run
-exactly along existing edges.
-
-When exporting multiple removable parts, occlusion is ray-cast per part against itself plus --body
-only, so removable outer parts do not bake dark drop shadows onto lower garments.
+Each mesh may carry an integer face attribute "uv_part" distinguishing panels and trims; if omitted,
+each garment object gets its index (0, 1, ...) as its part id. --body is optional for standalone
+props or non-avatar models. When modifying vertex positions on a mesh that already carries Shape
+Keys, both mesh vertices and the Basis Shape Key are kept synchronized.
 """
 import argparse
 import json
@@ -36,6 +27,7 @@ from mathutils.bvhtree import BVHTree
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import configure_utf8_stdout, ensure_object_mode, parse_list_arg  # noqa: E402
 from fold_field import height, smooth_curve  # noqa: E402
 
 CURVE_SAMPLES = 16
@@ -77,7 +69,6 @@ def trace(fold, spaces, tree):
 
 
 def plane_cut(curve, points, faces):
-    """Dense points where a plane crosses the cloth; gaps would show as a beaded seam."""
     normal, origin = np.array(curve["normal"], float), np.array(curve["point"], float)
     side = (points - origin) @ normal
     cut = []
@@ -95,7 +86,6 @@ def plane_cut(curve, points, faces):
 
 
 def shell_normals(points, faces):
-    """Vertex normals from the outer cloth only; a lining behind the hem would tilt them down."""
     normals = np.zeros_like(points)
     for face in faces:
         corners = points[list(face)]
@@ -106,7 +96,6 @@ def shell_normals(points, faces):
 
 
 def occlusion(points, normals, tree):
-    """Share of nearby sky each point sees; corners such as armpits come out dark."""
     index = np.arange(OCCLUSION_RAYS) + 0.5
     polar, turn = np.arccos(1 - 2 * index / OCCLUSION_RAYS), math.pi * (1 + 5**0.5) * index
     rays = np.c_[np.cos(turn) * np.sin(polar), np.sin(turn) * np.sin(polar), np.cos(polar)]
@@ -123,7 +112,6 @@ def occlusion(points, normals, tree):
 
 
 def make_world_mesh(garment, default_part):
-    """Copy garment into a world-space mesh with <=4-gon faces so calc_tangents never fails or alters parents."""
     data = garment.data.copy()
     data.transform(garment.matrix_world)
     mesh = bmesh.new()
@@ -174,23 +162,26 @@ def process_garment(garment, default_part, body_points, body_polys, design, expo
             moved = rest + outward * lift[:, None]
             data.vertices.foreach_set("co", moved.ravel())
             data.update()
-            # Write deformed positions back in local space so parented Armature transforms remain intact.
             if len(moved) == len(garment.data.vertices):
                 inverse = np.linalg.inv(np.array(garment.matrix_world))
                 local = moved @ inverse[:3, :3].T + inverse[:3, 3]
+                if garment.data.shape_keys:
+                    garment.data.shape_keys.key_blocks[0].data.foreach_set("co", local.ravel())
                 garment.data.vertices.foreach_set("co", local.ravel())
                 garment.data.update()
             else:
-                # N-gons were triangulated on the copy; persist the triangulated local mesh.
                 local_copy = data.copy()
                 local_copy.transform(garment.matrix_world.inverted())
                 garment.data = local_copy
 
         polygons = [tuple(p.vertices) for p in data.polygons]
-        shift = len(moved)
-        # Cast occlusion against this part + body only so removable outer layers do not stain inner parts.
-        scene_tree = surface(np.vstack([moved, body_points]),
-                             polygons + [tuple(i + shift for i in p) for p in body_polys])
+        if len(body_points):
+            shift = len(moved)
+            scene_tree = surface(np.vstack([moved, body_points]),
+                                 polygons + [tuple(i + shift for i in p) for p in body_polys])
+        else:
+            scene_tree = surface(moved, polygons)
+
         data.calc_loop_triangles()
         loops = np.array([t.loops for t in data.loop_triangles])
         corner = np.array([loop.vertex_index for loop in data.loops])
@@ -218,7 +209,7 @@ def process_garment(garment, default_part, body_points, body_polys, design, expo
 
         data.calc_tangents(uvmap=data.uv_layers.active.name)
         vert_occ = occlusion(moved, np.array([v.normal for v in data.vertices]), scene_tree)
-        record = {
+        return {
             "shading_normal": np.array([l.normal for l in data.loops])[loops],
             "tangent": np.array([l.tangent for l in data.loops])[loops],
             "tangent_sign": np.array([l.bitangent_sign for l in data.loops])[loops],
@@ -231,24 +222,25 @@ def process_garment(garment, default_part, body_points, body_polys, design, expo
             "curves": {**curves, **borders},
             "max_lift_mm": max_lift_mm,
         }
-        return record
     finally:
         bpy.data.meshes.remove(data)
 
 
 def main():
+    configure_utf8_stdout()
+    ensure_object_mode()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--garment", help="single garment object (alias for --garments)")
-    parser.add_argument("--garments", help="comma-separated garment objects sharing a texture/paint pipeline")
-    parser.add_argument("--body", required=True)
-    parser.add_argument("--design", help="fold/curve JSON (optional when --export-only)")
-    parser.add_argument("--out", help="output .blend path (required unless --export-only)")
-    parser.add_argument("--data", required=True, help="output .npz path for paint_garment.py")
+    parser.add_argument("--garment", help="Single mesh object (alias for --garments)")
+    parser.add_argument("--garments", help="Comma-separated mesh objects sharing a texture pipeline")
+    parser.add_argument("--body", default="", help="Optional body mesh for contact occlusion")
+    parser.add_argument("--design", help="Fold/curve JSON (optional when --export-only)")
+    parser.add_argument("--out", help="Output .blend path (required unless --export-only)")
+    parser.add_argument("--data", required=True, help="Output .npz path for paint_garment.py")
     parser.add_argument("--export-only", action="store_true",
-                        help="export paint.npz without modifying meshes or saving a .blend")
+                        help="Export paint.npz without modifying meshes or saving a .blend")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
-    names = [n.strip() for n in (options.garments or options.garment or "").split(",") if n.strip()]
+    names = parse_list_arg(options.garments or options.garment)
     if not names:
         parser.error("provide --garments or --garment")
     if not options.export_only and (not options.design or not options.out):
@@ -259,9 +251,13 @@ def main():
         with open(options.design, encoding="utf-8-sig") as file:
             design = json.load(file)
 
-    body = bpy.data.objects[options.body]
-    body_points = np.array([body.matrix_world @ v.co for v in body.data.vertices])
-    body_polys = [tuple(p.vertices) for p in body.data.polygons]
+    if options.body:
+        body = bpy.data.objects[options.body]
+        body_points = np.array([body.matrix_world @ v.co for v in body.data.vertices])
+        body_polys = [tuple(p.vertices) for p in body.data.polygons]
+    else:
+        body_points = np.zeros((0, 3), dtype=float)
+        body_polys = []
 
     records = [process_garment(bpy.data.objects[name], i, body_points, body_polys, design, options.export_only)
                for i, name in enumerate(names)]
@@ -277,6 +273,7 @@ def main():
         for cname, pts in r["curves"].items():
             curve_buckets.setdefault(cname, []).append(pts)
     curves = {cname: np.concatenate(chunks, axis=0) for cname, chunks in curve_buckets.items() if chunks}
+    os.makedirs(os.path.dirname(os.path.abspath(options.data)), exist_ok=True)
     np.savez(options.data, **merged, **curves)
 
     max_lift = max((r["max_lift_mm"] for r in records), default=0.0)

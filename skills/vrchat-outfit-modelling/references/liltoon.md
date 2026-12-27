@@ -1,36 +1,40 @@
-# lilToonのMaterialと質感確認
+# lilToon・モバイルシェーダーのMaterialと質感確認
 
-[素材設計](materials.md)で決めた部位ごとの見え方を、インストール済みのShaderと対象環境で再現する。ここでは衣装単体の質感を確認する。アバターの着用、同期、Bounds、ビルド後の評価は[Unityの着用確認](unity-verification.md)を使う。
+[素材設計](materials.md)で決めた見え方を、対象環境のShaderで再現・比較する手順。着用・同期・Bounds・Animator/Constraint/SDK検証は [Unity・VRChat着用確認](unity-verification.md) を参照。
 
-## Materialを分ける基準
+## 1. Materialを分ける基準
 
-- 同じ描画方式で布目の強さ、色、光沢だけが異なる場合は、共通のMaterialにマスクを使って試す。別々に着脱するメッシュもMaterialを共有できる。
-- 表裏の扱い、描画順、Shader、個別に切り替える表現、布目の向きや縮尺の違いをマスクで扱えない場合はスロットを分ける。不透明な布とCutoutやTransparentのレースは分離する。両面表示は裏から柄が反転してよい場合に使い、裏地の色・縫い代が異なる場合は裏面も設計する。
-- 分割前後で、各Rendererのスロット数、固有Material数、テクスチャメモリとFrame Debuggerの描画イベントを比較する。追加マップやパスにも負荷がある。目に見える差がない機能は外す。Unityでスロット構成を変更した場合は、書き出すFBXとPrefabの対応を再確認する。
+- 同じ描画方式で色・布目強さ・光沢だけが違うなら、共通Material＋マスクで試す（着脱別メッシュでもMaterial共有可）。
+- 表裏設定（Cull）、不透明 vs Cutout vs Transparent、Shader種別、布目向き・縮尺差をマスクで扱えない場合のみスロットを分ける。
+- 分割前後でスロット数・固有Material数・VRAM・Frame Debuggerの描画イベントを比較し、見た目差がない機能は無効化する。
 
-## 設定する順番
+## 2. lilToon（PC向け）の設定順と確認項目
 
-最初はMain Colorだけの比較用Materialを保存する。同じメッシュで以下を一つずつ有効にし、寄りで差を確認する。項目名・対応機能は導入版のInspectorとShaderで照合する。
+最初はMain Colorのみの比較用Materialを保存し、同一メッシュで以下を1つずつ有効化して寄りで差を比べる。
 
 | 機能 | 割り当てと確認 |
 |---|---|
-| Main Color / Main Color 2nd | 色画像はsRGB。柄を固定したまま、2ndに布の細かな色むらを反復させる。Blend Modeと色のAlphaを確認し、Blend Maskで箔や金具から除く |
-| Normal Map | Import SettingsのTexture TypeをNormal mapにする。大きな布ジワと縫い目の合成Normalを割り当て、Scaleを0から上げる。平坦部まで荒れたら戻す |
-| Normal Map 2nd | 織り目のNormalをRepeatで使う。同じ織りを色にも使う場合はUV、Tiling、Offsetを合わせる。Scale Maskで強度を分ける。Knitは編地だけに使う |
-| Shadow | ShadowColorと2段目の色、Border、Blurを調整する。白地の影が濁る場合は色別のShadow Color Textureを試す。AOがColorに入っていれば遮蔽を重ねすぎない |
-| Reflection | Smoothnessで光沢の幅、Reflection Colorとマスクで強さ・色を調整する。直接光のSpecularと環境反射を個別に切り替え、金属と布の差を確認する |
-| Anisotropy | 糸方向に流れる光沢が必要な箇所だけで試す。視点を動かしてUVの切れ目や左右で光の筋が跳ねる場合は接線と布目を直す |
-| MatCap | 金箔などのFoilマスクとFoilMatCap画像をそろえ、Blend Maskに前者を割り当てる。Reflectionと重ねた白飛び、暗所で発光したように見える箇所を確認する |
-| Rim Light / Outline | リムをぼかし、細かなNormalを拾って縞になる場合は影響を弱める。Outline Width Maskで細紐や裏返しの二重線を抑える |
+| Main Color / 2nd | 色画像は **sRGB ON**。2ndで細かな色むらを反復する場合はBlend Maskで金属・箔から除く |
+| Normal Map | Texture Type = **Normal map**（sRGB OFF）。`X_Normal.png` を割り当てScaleを0から上げる。平坦部が荒れたら戻す |
+| Normal Map 2nd | 反復織り目（Repeat）。Knitは編地のみ。Scale Maskで強度を分ける |
+| Shadow | ShadowColor / 2nd / Border / Blurを調整。白地が濁るなら `X_ShadowColor.png` を使う。AOがColorに既にあれば遮蔽を重ねすぎない |
+| Reflection / Anisotropy | SmoothnessとReflection Maskで金属と布を分ける。異方性光沢は視点回転でUV境界の飛びがないか確認 |
+| MatCap | `X_MatCapMask.png`（または `X_Foil.png`）をBlend Mask、`X_MatCap.png`（または `X_FoilMatCap.png`）をMatCap Texへ。暗所での不自然な発光と白飛びを確認 |
+| Rim Light / Outline | Normal由来の縞が出るなら `RimNormalStrength` を下げる。`X_OutlineWidthMask.png` で細紐や折り返しの二重線を抑える |
 
-数値用のマスクはsRGBを切る。白黒の意味を各スロットで確認する。反復する糸のマップと、アトラスに固定する適用範囲のマスクは別に確認する。縮小時のちらつきはMip Maps、フィルタ、圧縮、織り目の強さの順で切り分ける。原画より細線が潰れる場合は、UnityのMax Sizeと実際の読み込み解像度を確認し、必要なら原画から再投影する。
+数値マップ・マスクは必ず **sRGB OFF**。縮小時のモアレ・ちらつきは Mip Maps → フィルタ → 圧縮 → 織り目強さの順で切り分ける。
 
-## 保存後の判定
+## 3. モバイル（Quest / Android）シェーダーの代替設定
 
-1. 保存したMaterialまたはPrefabを読み直す。全スロットでShader、機能の有効状態、Texture参照、読み込み解像度、UV、倍率、強さを照合する。未接続、強さ0、全面黒のマスク、意図せず平坦なNormalは別々に調べる。
-2. 同じカメラ、姿勢、露出、照明でMain Colorのみと最終設定を撮る。全身で色と輪郭、中距離でひだと素材差、接写で糸、縫い目、柄の縁を見る。形の影響を除くため同一メッシュを使う。原因が不明なら最終設定から機能を一つずつ切る。
-3. カメラを固定し正面光・斜光・背面光を切り替える。次は照明を固定して視点を動かす。黒潰れ、白飛び、色に固定された光、反射の飛び、モアレ、UV境界を調べる。背面を撮るだけでは逆光の検査にならない。
-4. 体型変更や腕下げで柄が伸びないか、下の服に脱いだ上着の影が残らないかを確認する。形の破綻は造形・ウェイトへ、布目の歪みはUVへ戻す。
-5. Unity・lilToonの版、対象環境、比較画像、設定差、負荷と未確認項目を記録する。Blenderのセル調画像はプレビュー。Unityで確認していない場合は「lilToonの見え方は未確認」と報告する。衣装単体の確認では着用やVRChat内の動作まで保証しない。
+モバイルでは **lilToonは使用不可**。必ず `VRChat/Mobile/*` を使う。
+- **トゥーン衣装**: `VRChat/Mobile/Toon Lit`（軽量・MainTexのみ、影やAOはColorへ控えめに焼き込む）または `VRChat/Mobile/Toon Standard`（対応SDK版でNormal/Shadow/MatCapが必要な場合）。
+- **リアル調・金具**: `VRChat/Mobile/Standard Lite` または `VRChat/Mobile/MatCap Lit`。
+- **注意**: 透過（Cutout/Transparent）はモバイルで負荷が高く非推奨・制約が多いため、可能な限り不透明ジオメトリで設計する。
 
-`OutfitCheck.cs` は入力FBXから簡易Materialを作る。Knit画像があると2nd Normalに使うため、不要な画像は入力から外す。任意の2ndカラー、布ごとのマスク、複数Materialの手調整は自動で再現されない。調整済みPrefabを使い、実際の割り当てと画像を照合する。
+## 4. 保存後の判定と `OutfitCheck.cs` の使い方
+
+1. 保存済みMaterial/Prefabを読み直し、全スロットのShader・Texture参照・Import Max Size・sRGB・Cull設定を照合する。
+2. 同一カメラ・露出・メッシュで「Main Colorのみ」と「最終Material」を全身・中距離・接写で比較する。
+3. **3光角＋視点移動**: カメラ固定で正面光・斜光・背面光（逆光）を切り替え、次に照明固定で視点を回して黒潰れ・白飛び・Normal凹凸反転・モアレ・透過ソート破綻を確認する。
+4. `OutfitCheck.cs` はバッチ検証用の簡易Materialを生成する（既定は片面 `-cull back` で法線反転を見逃さない設計。両面布は `-cull off`、モバイルは `-target MOBILE`、独自ルックは `-materialPreset preset.json` を渡す）。本調整後は必ず **保存済みPrefab** を `-outfit` へ渡して検証する。
+5. Unity・Shaderの版、対象環境、比較画像、未確認項目を記録する。Blenderのセル調プレビューのみでUnity質感を確認済みにしない。

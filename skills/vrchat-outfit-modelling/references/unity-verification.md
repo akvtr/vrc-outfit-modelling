@@ -1,23 +1,56 @@
-# UnityとVRChatの着用確認
+# UnityとVRChatの着用・動作検証（段階8詳細）
 
-着せ付けや動作確認が依頼に含まれるときに読む。対象アバター、対応環境、体型キー、着脱単位を確認し、複製プロジェクトで最終候補のPrefabを検証する。
+着せ付け、Modular Avatar処理、シェーダー見た目、Animator・Constraint・PhysBone、SDK検証が依頼に含まれる場合に実行する。必ず既存Unityプロジェクトの**複製**で作業し、元のプロジェクトを書き換えない。
 
-## バッチで確認できる範囲
+## 1. `OutfitCheck.cs` バッチ検査の範囲とオプション
 
-`OutfitCheck.cs` は任意の簡易検査に使う。FBXを入力するとプレビューMaterialでPrefabを作り、対象の各SkinnedMeshRendererにBlendshape Syncを追加する。ビルド時のボーン・ウェイト確認と体型撮影では、全パーツが対象に含まれたかログと画像を照合する。体型撮影では素体と衣装の値を別々に直接変更する。`-play 1` はAnimatorを無効にした状態でPhysBoneを動かす。必要な確認結果がすでにそろっていればこの実行は省く。
+複製プロジェクトの `Assets/Editor/` に `OutfitCheck.cs` をコピーし、**Unityエディタを閉じた状態**で実行する（描画にGPUが必要なため `-nographics` は付けない）。
 
-使う場合はエディタで開いていない複製で実行し、今回の `OUTFIT RESULT ok` と撮影画像を照合する。手調整したMaterial、同期やPhysBoneを再検査するときは、設定済みPrefabを入力にする。
+```powershell
+Unity.exe -batchmode -quit -projectPath COPY_PROJECT -logFile outfit.log -executeMethod OutfitCheck.Run `
+    -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx -body Body_base `
+    -texture Assets/.../Outfit_Color.png -keys Breasts_big,Waist_slim -hide Chest_2_OFF `
+    -target PC -cull back -restPose T -toggleCheck 1 -outDir out_unity
+```
 
-## 保存済みPrefabの確認
+| 引数 | 用途とデフォルト |
+|---|---|
+| `-target PC\|MOBILE` | 対象環境（既定 `PC`）。`MOBILE` では非Mobileシェーダー、Unity標準Constraint、Mobile PhysBone上限違反を自動検出 |
+| `-shader NAME` | 簡易Material用Shader指定（既定：`PC` は `lilToon`→`Standard`、`MOBILE` は `VRChat/Mobile/Toon Lit`） |
+| `-cull back\|off` | 既定 `back`（裏返り面を隠蔽しない）。意図的な両面布のみ `off` を指定 |
+| `-restPose T\|A` / `-aPoseAngle 35` | Aポーズアバターでの腕角補正（既定 `T`） |
+| `-materialPreset path.json` | 簡易Materialの影色・リム色・輪郭色プリセットJSON |
+| `-fullView` / `-closeView` | カメラ直交サイズ（省略時は衣装Boundsから自動計算） |
+| `-ownRoots R1,R2` | 衣装専用ボーン根の検証＋Play Mode時のPhysBoneチェック |
+| `-play 1` / `-keepAnimator 0\|1` | Play ModeでPhysBone動作と終盤20フレーム発振を検証（`-quit` を外す）。Animator実動作も見るなら `-keepAnimator 1` |
+| `-toggleCheck 1` / `-hideParts P1,P2` | パーツ別OFF時の穴・影残り撮影 |
 
-質感は[lilToonの保存後の判定](liltoon.md#保存後の判定)に従い、同一条件で比較する。衣装単体で確認済みでも、着用後に変わったMaterialや描画条件は再確認する。
+手調整したMaterial・MA Blendshape Sync・PhysBone・MA Mesh Settingsを検証するときは、FBXではなく **保存済み `.prefab`** を `-outfit` へ渡す（FBXから再生成すると手設定が失われる）。
 
-1. **全パーツとMaterial**。PrefabとModular Avatarの処理後に、対応する全SkinnedMeshRendererの骨格、ウェイト、描画状態、Materialスロットを照合する。付属衣装と並べた全身、縫い目やシワの寄り、開口部の表裏と透過を確認する。通常の描画条件で、画面端や揺れものの可動範囲で消える場合はBoundsを見直す。質感差はProbe Anchor、体型変化による陰影の段差はBlend Shape Normalsも調べる。
-2. **素体からの体型追従**。各パーツのMA Blendshape Syncで参照元と対象キーを確認する。Edit Modeで素体側の値を変えて追従を確認し、Play Modeでは既存の操作や、検証用の複製で素体側だけを駆動するテスト用Animationから、全対応パーツが追従することを確かめる。対応するキーの中間値、組み合わせ、値を戻した状態を真横と問題箇所の寄りで見る。衣装側のキーを直接操作する撮影は、形状の確認に使う。[MA Blendshape Sync](https://modular-avatar.nadena.dev/docs/reference/blendshape-sync)
-3. **着脱と揺れ**。着用・取り外し・重ね着で、穴、貫通、下の服に残る影、素体非表示の復帰を確認する。既存の切り替えがある場合は実際の操作でも確認する。MA Shape Changerを使ったときは、対象パーツと素体が正しく連動することを確かめる。動くパーツは[PhysBoneの確認](dynamics.md)も行う。
-4. **対象環境ごとのSDK検証**。VRChat SDKのBuilderで、衣装を含むビルド後のアバター全体のPerformance Rank、警告、三角形数、Skinned Mesh、Materialスロット、テクスチャメモリ、PhysBoneを確認する。PCとQuest / Androidを対象にする場合は、それぞれのビルド対象で確認する。Android向けは `vrchat-avatar-blender-guide` の `references/limits.md` を参照し、対象に対応するMaterialと揺れものの設定で検証する。[対象環境の設定](https://creators.vrchat.com/platforms/android/cross-platform-setup/) · [Performance Ranks](https://creators.vrchat.com/avatars/avatar-performance-ranking-system/)
-5. **VRChatクライアントでの動作**。依頼に含まれる場合はSDKのBuild & Testなどで、対象環境のクライアントで実際の着用、既存の操作、動きと見た目を確認する。UnityとSDKだけで確認した場合はクライアント欄を「未確認」とする。[VRChatのテスト手順](https://creators.vrchat.com/avatars/creating-your-first-avatar/)
+## 2. 保存済みPrefabの必須確認項目
 
-## 完了の記録
+1. **全パーツ・Material・Bounds・Probe Anchor**
+   - NDMF / Modular Avatar処理後の全SkinnedMeshRendererで、ボーン欠損なし、Materialスロット・Cull・透過ソート・Shader正常、画面端や揺れ時に消えないBounds、複数Renderer間の統一Probe Anchor（MA Mesh Settings）を確認する。
+   - 質感比較は [lilToonとモバイル質感](liltoon.md) に従う。
+2. **素体からの体型追従（MA Blendshape Sync）**
+   - Edit ModeおよびPlay Mode（素体側のみを駆動する既存操作または検証用テストAnimation、`-keepAnimator 1`）で、全パーツが単独・複合・中間値（0.5）・0復帰まで追従することを確認する。
+   - 体型変更時の陰影段差はFBXインポートの `Blend Shape Normals`（`None` / `Calculate` / `Import`）を比較する。
+3. **着脱・素体非表示（MA Shape Changer）**
+   - 着用・取り外し・重ね着で穴・貫通・下の服の影残り・素体非表示の復帰を確認する。
+4. **Animator / Constraint / PhysBone監査（[rig-animator-constraints.md](rig-animator-constraints.md)）**
+   - `OUTFIT ANIMATOR`: FX等レイヤーの **Write Defaults統一**（ON/OFF混在がないか）と、複数レイヤーによる同一BlendShape/Active競合がないか確認。
+   - `OUTFIT EX_PARAMS`: 同期ビット合計 **256 bit以下**・重複名なし。
+   - `OUTFIT CONSTRAINTS`: `cycles=0`、外部/null参照なし、MobileでUnity標準Constraintが0。
+   - `OUTFIT PHYSBONE_TOTALS` / `PLAY_SETTLE`: 上限以内、発振（`max_tail_deg_per_frame > 3.5`）なし。
+5. **VRChat SDK Builder 検証**
+   - PC / Android（Quest）それぞれのビルド対象で、アバター全体のPerformance Rank、警告、三角面、SkinnedMesh、Materialスロット、テクスチャVRAM、PhysBoneを確認する。
+6. **VRChatクライアント実機確認**
+   - 依頼に含まれる場合はBuild & Testで実機確認する。Unity＋SDK止まりの場合は「VRChatクライアント実機：未確認」と明記する。
 
-対象アバターとPrefabの版、対象環境、見た姿勢・体型・着脱状態、確認に使った画像とログを残す。各環境のUnity着用、SDK検証、VRChat内動作に「確認済み」「要修正」「未確認」を付け、要修正の箇所と次に確認する条件を添える。
+## 3. 環境別フォールバック
+
+- **GPUなし / リモート環境でUnity描画不可**: バッチレンダリングを無理に走らせず、Blender段階7までの照合＋Unity C#静的監査可能範囲のみ実施し、実機描画・Play Modeを「未確認」として報告する。
+- **Modular Avatar非導入 / 汎用Unityプロジェクト**: `OutfitCheck.cs` を使わず、FBXを標準Import（Read/Write ON、Scale Factor 1、BlendShape Normals確認）してHumanoidリグ・Material・BlendShape・Shader描画を直接確認する。
+
+## 4. 完了記録
+対象アバターとPrefabの版、対象環境、確認した姿勢・体型・着脱状態、ログと画像を残し、「Unity着用」「Animator/Constraint」「SDK検証」「VRChat実機」ごとに **確認済み／要修正／未確認** を明記する。

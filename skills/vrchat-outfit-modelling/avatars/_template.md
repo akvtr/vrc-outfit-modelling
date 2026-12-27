@@ -26,8 +26,8 @@
 - 素体を隠す用(衣装の下でONにする)
 - 既存衣装での命名
 
-## 座標系
-スケール / 向き / Rest Pose / 身長
+## 座標系・リグプロファイル
+スケール / 正面軸 / Rest Pose（T または A・腕下げ角°） / 身長 / `measure_avatar.py --rig-profile-out` の対応状況
 
 ## 書き出し
 - 元FBXの軸、UnitScaleFactor

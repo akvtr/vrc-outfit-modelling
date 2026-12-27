@@ -1,23 +1,23 @@
 """Run headless Cloth Simulation in world metre scale and optionally preview Stage 3-A in a pose.
 
-blender -b FILE.blend --factory-startup --python-exit-code 1 --python simulate_cloth.py -- \
+blender -b FILE.blend --factory-startup --disable-autoexec --python-exit-code 1 --python simulate_cloth.py -- \
     --body Body_base --garments Top,Jacket --out sim_3a.blend \
     [--colliders InnerMesh] [--preset cotton] [--presets cotton,denim] \
     [--sewing] [--sewing-force 5.0] [--pin-group Pin] [--frames 60] [--substeps 8] \
     [--collision-mm 2.0] [--no-self-collision] [--skip-sim] \
-    [--pose-preview-dir DIR] [--preview-pose arms_down] [--bones "{}.{}"]
+    [--pose-preview-dir DIR] [--preview-pose arms_down] [--preview-closeup none|armpit|hem|waist|x,y,z:scale] \
+    [--rig-profile rig.json] [--bones "{}.{}"]
 
 Avatars imported from Unity FBX often carry a 0.01 Armature scale, which breaks Blender's Cloth
 physics. This script duplicates meshes into temporary metre-scale copies for simulation, simulates
 --garments sequentially from inner to outer layer (freezing each simulated layer as a collider for
 the next), and writes the settled geometry back to the Rest Pose objects without altering Rest Pose.
 
-With --pose-preview-dir, after saving --out it temporarily quick-binds the Stage 3-A meshes in
-memory, poses the Armature (default: arms_down), and renders clay views so arms-down drape can be
-checked before Stage 5 rigging without corrupting Rest Pose.
+Uses the unified _rig.py pose library (fixing elbows_bent X-axis rotation and adding A-pose /
+bone-mapping support via --rig-profile). Remember to remove temporary Pin groups before Stage 7
+or rely on export_garment.py's non-deform cleanup.
 """
 import argparse
-import math
 import os
 import sys
 
@@ -30,6 +30,8 @@ from mathutils.interpolate import poly_3d_calc
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import configure_utf8_stdout, ensure_object_mode, find_armature, parse_list_arg  # noqa: E402
+from _rig import ALL_POSES, apply_pose, load_rig_profile  # noqa: E402
 from render_views import render_views  # noqa: E402
 
 PRESETS = {
@@ -43,12 +45,16 @@ PRESETS = {
               "tension_damp": 8.0, "compression_damp": 8.0, "shear_damp": 8.0, "bending_damp": 1.5},
     "knit": {"mass": 0.35, "tension": 6.0, "compression": 6.0, "shear": 3.0, "bending": 0.3,
              "tension_damp": 5.0, "compression_damp": 5.0, "shear_damp": 5.0, "bending_damp": 0.5},
+    "leather": {"mass": 0.80, "tension": 55.0, "compression": 55.0, "shear": 30.0, "bending": 20.0,
+                "tension_damp": 15.0, "compression_damp": 15.0, "shear_damp": 15.0, "bending_damp": 4.0},
 }
 
 PREVIEW_POSES = {
-    "arms_down": {"Shoulder": ("Y", 8), "UpperArm": ("Y", 62)},
+    "arms_down": ALL_POSES["arms_down"],
     "a_pose": {"Shoulder": ("Y", 4), "UpperArm": ("Y", 35)},
-    "elbows_bent": {"Shoulder": ("Y", 8), "UpperArm": ("Y", 62), "LowerArm": ("Z", -110)},
+    "elbows_bent": ALL_POSES["elbows_bent"],
+    "squat": ALL_POSES["squat"],
+    "sit": ALL_POSES["sit"],
 }
 
 
@@ -143,15 +149,15 @@ def simulate_one(garment, preset_name, options, collision_distance):
     garment.data.vertices.foreach_set("co", local.ravel())
     garment.data.update()
 
-    moved_mm = float(np.linalg.norm(after - before, axis=1).max()) * 1000.0
+    moved_mm = float(np.linalg.norm(after - before, axis=1).max()) * 1000.0 if len(after) else 0.0
     self_hits = count_self_intersections(garment)
     bpy.data.objects.remove(sim, do_unlink=True)
     return moved_mm, self_hits
 
 
 def quick_bind_preview(body, garments):
-    """Temporary proximity skinning in memory only, so Stage 3-A can inspect arms-down drape."""
-    armature = body.find_armature()
+    """Temporary proximity skinning in memory only, so Stage 3-A can inspect posed drape."""
+    armature = find_armature(body)
     if armature is None:
         raise RuntimeError(f"{body.name} has no Armature for pose preview")
     body_points = np.array([body.matrix_world @ v.co for v in body.data.vertices])
@@ -200,52 +206,34 @@ def quick_bind_preview(body, garments):
     return armature
 
 
-def rotate_world(armature, name, axis, degrees):
-    if name not in armature.pose.bones:
-        return
-    bone = armature.pose.bones[name]
-    bpy.context.view_layer.update()
-    world = armature.matrix_world @ bone.matrix
-    pivot = Matrix.Translation(world.translation)
-    turned = pivot @ Matrix.Rotation(math.radians(degrees), 4, axis) @ pivot.inverted() @ world
-    bone.matrix = armature.matrix_world.inverted() @ turned
-    bpy.context.view_layer.update()
-
-
-def apply_preview_pose(armature, pose_name, pattern):
-    for bone in armature.pose.bones:
-        bone.matrix_basis = Matrix.Identity(4)
-    for name, (axis, degrees) in PREVIEW_POSES[pose_name].items():
-        if name in armature.pose.bones:
-            rotate_world(armature, name, axis, degrees)
-            continue
-        for side, sign in (("L", 1), ("R", -1)):
-            rotate_world(armature, pattern.format(name, side), axis, degrees if axis == "X" else degrees * sign)
-
-
 def main():
+    configure_utf8_stdout()
+    ensure_object_mode()
     parser = argparse.ArgumentParser()
     parser.add_argument("--body", required=True)
-    parser.add_argument("--garment", help="single garment object (alias for --garments)")
-    parser.add_argument("--garments", help="comma-separated garment objects, ordered inner to outer")
-    parser.add_argument("--out", help="output .blend path (required unless --skip-sim)")
-    parser.add_argument("--colliders", default="", help="extra static collider meshes")
+    parser.add_argument("--garment", help="Single garment object (alias for --garments)")
+    parser.add_argument("--garments", help="Comma-separated garment objects, ordered inner to outer")
+    parser.add_argument("--out", help="Output .blend path (required unless --skip-sim)")
+    parser.add_argument("--colliders", default="", help="Extra static collider meshes")
     parser.add_argument("--preset", choices=PRESETS, default="cotton")
-    parser.add_argument("--presets", default="", help="comma-separated per-garment presets")
-    parser.add_argument("--sewing", action="store_true", help="enable Blender sewing springs on loose edges")
+    parser.add_argument("--presets", default="", help="Comma-separated per-garment presets")
+    parser.add_argument("--sewing", action="store_true", help="Enable Blender sewing springs on loose edges")
     parser.add_argument("--sewing-force", type=float, default=5.0)
     parser.add_argument("--pin-group", default="Pin")
     parser.add_argument("--frames", type=int, default=60)
     parser.add_argument("--substeps", type=int, default=8)
     parser.add_argument("--collision-mm", type=float, default=2.0)
     parser.add_argument("--no-self-collision", action="store_true")
-    parser.add_argument("--skip-sim", action="store_true", help="skip cloth sim and only render --pose-preview-dir")
-    parser.add_argument("--pose-preview-dir", help="render a temporary quick-bound posed clay preview into DIR")
+    parser.add_argument("--skip-sim", action="store_true", help="Skip cloth sim and only render --pose-preview-dir")
+    parser.add_argument("--pose-preview-dir", help="Render a temporary quick-bound posed clay preview into DIR")
     parser.add_argument("--preview-pose", choices=PREVIEW_POSES, default="arms_down")
+    parser.add_argument("--preview-closeup", default="none",
+                        help="Optional closeup preset (collar|chest|armpit|waist|hem|x,y,z:scale) or 'none'")
+    parser.add_argument("--rig-profile", help="Rig profile JSON from measure_avatar.py --rig-profile-out")
     parser.add_argument("--bones", default="{}.{}")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
-    names = [n.strip() for n in (options.garments or options.garment or "").split(",") if n.strip()]
+    names = parse_list_arg(options.garments or options.garment)
     if not names:
         parser.error("provide --garments or --garment")
     if not options.skip_sim and not options.out:
@@ -253,7 +241,7 @@ def main():
 
     body = bpy.data.objects[options.body]
     garments = [bpy.data.objects[n] for n in names]
-    preset_list = [p.strip() for p in options.presets.split(",") if p.strip()] or [options.preset] * len(garments)
+    preset_list = parse_list_arg(options.presets) or [options.preset] * len(garments)
     if len(preset_list) == 1 and len(garments) > 1:
         preset_list = preset_list * len(garments)
     if len(preset_list) != len(garments):
@@ -264,14 +252,13 @@ def main():
 
     if not options.skip_sim:
         collision_distance = options.collision_mm / 1000.0
-        extra_cols = [bpy.data.objects[n.strip()] for n in options.colliders.split(",") if n.strip()]
+        extra_cols = [bpy.data.objects[n] for n in parse_list_arg(options.colliders)]
         temp_colliders = [make_world_collider(obj, collision_distance) for obj in [body] + extra_cols]
         try:
             for garment, preset_name in zip(garments, preset_list):
                 moved_mm, self_hits = simulate_one(garment, preset_name, options, collision_distance)
                 print("SIM", garment.name, "preset", preset_name, "max_move_mm", round(moved_mm, 1),
                       "self_intersections", self_hits)
-                # Freeze each settled inner layer as a collider for outer layers.
                 temp_colliders.append(make_world_collider(garment, collision_distance))
         finally:
             for obj in temp_colliders:
@@ -284,13 +271,21 @@ def main():
     if options.pose_preview_dir:
         preview_dir = os.path.abspath(options.pose_preview_dir)
         os.makedirs(preview_dir, exist_ok=True)
+        profile = load_rig_profile(options.rig_profile, options.bones)
         armature = quick_bind_preview(body, garments)
-        apply_preview_pose(armature, options.preview_pose, options.bones)
+        missing = apply_pose(armature, PREVIEW_POSES[options.preview_pose], options.bones, profile=profile)
+        if missing:
+            print("POSE_MISSING_BONES", options.preview_pose, sorted(set(missing)))
         shown = set(names) | {body.name}
         paths = render_views(names, preview_dir, f"preview3a_{options.preview_pose}",
-                             shown, 1.45, 900, ("front", "front_quarter", "side", "back"), body_name=body.name)
-        close = render_views(names, preview_dir, f"preview3a_{options.preview_pose}_armpit",
-                             shown, 1.35, 900, ("front_quarter", "side"), closeup="armpit", body_name=body.name)
+                             shown, 1.45, 900, ("front", "front_quarter", "side", "back"),
+                             body_name=body.name, front_axis=profile["front_axis"])
+        close = []
+        if options.preview_closeup and options.preview_closeup.lower() != "none":
+            close = render_views(names, preview_dir, f"preview3a_{options.preview_pose}_{options.preview_closeup.split(':')[0]}",
+                                 shown, 1.35, 900, ("front_quarter", "side"),
+                                 closeup=options.preview_closeup, body_name=body.name,
+                                 front_axis=profile["front_axis"])
         print("POSE_PREVIEW", options.preview_pose, paths + close)
 
 

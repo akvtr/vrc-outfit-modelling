@@ -1,41 +1,46 @@
 # AGENTS.md
 
-VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と動作環境は[README.md](README.md)を見る。
+3Dモデル・VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と動作環境は [README.md](README.md) を見る。
 
 ## 構成
-- `skills/vrchat-outfit-modelling/`: 配布するSkill本体。どの衣装やアバターにも使える内容だけを置く。
-- `~/.claude/skills/vrchat-outfit-modelling/`: 実際に読み込まれるコピー。自動では同期されないので、Skillを直したらREADMEの手順で更新する。
-- `work/`: 手元の試作置き場。Gitの対象外。その衣装だけの寸法や形、生成物はここに置き、Skillには入れない。
+- `skills/vrchat-outfit-modelling/`: 配布するSkill本体。特定の衣装や単一アバターに依存しない汎用内容だけを置く。
+- `~/.claude/skills/vrchat-outfit-modelling/`: 実際に読み込まれるコピー。自動同期されないため、Skill更新後は `.\install.ps1`（macOS/Linuxは `./install.sh`）で反映する。
+- `tests/`: 購入素体を一切使わない合成プリミティブによる自動回帰テスト。
+- `work/`: 手元の試作置き場（Git対象外）。個別衣装の寸法や生成物はここに置き、Skill本体へ入れない。
 
 ## 守ること
-- 購入したアバターの素体を含むファイル(`.blend`、`.fbx`など)をコミットしない。`git add -f`も使わない。素体の再配布は規約違反になる。
+- 購入したアバターの素体を含むファイル（`.blend`、`.fbx`など）をコミットしない。`git add -f` も使わない。
 - 元のアバターファイルと既存のUnityプロジェクトを変更しない。複製で作業し、元ファイルのハッシュを前後で照合する。
-- `avatars/*.md`の値は実測か出典のあるものだけにする。分からない項目は「未確認」と書く。
+- `avatars/*.md` の値は実測か出典のあるものだけにする。分からない項目は「未確認」と書く。
 - 確認画像では、素体が見える部分に仮の服を着せる。
+- MIT外部スキル由来の記述・コードは本Skillへ直接統合して矛盾を解消してよいが、著作権表示と帰属表は [THIRD_PARTY_NOTICES.md](skills/vrchat-outfit-modelling/THIRD_PARTY_NOTICES.md) に正確に維持する。
 
 ## 書き方
-- `SKILL.md`、`avatars/`、READMEは日本語。UI名は英語表記(Shape Keys、Weight Paintなど)。
+- `SKILL.md`、`avatars/`、`references/`、READMEは日本語。UI名は英語表記（Shape Keys、Weight Paint、Write Defaultsなど）。
 - コードとコメントは英語。コメントには理由を書く。
-- `SKILL.md`には手順と理由だけを書く。アバター固有の値は`avatars/`、引数の説明は各スクリプトの先頭に置く。
-- 同梱した`references/vrchat-avatar-blender-guide.md`、`references/limits.md`、`references/blender-mcp-workflow-safety.md`にある内容は`SKILL.md`で繰り返さない。
-- スクリプトの追加、削除、改名をしたら、`SKILL.md`の「同梱スクリプト」も直す。
+- `SKILL.md` には手順・品質ゲート・優先順位・理由を書き、アバター固有値は `avatars/`、詳細手順は `references/`、引数説明は各スクリプト先頭に置く。重複や矛盾を生まないよう単一の正本を維持する。
+- スクリプトの追加・削除・改名をしたら、`SKILL.md` の「同梱スクリプト」と下の確認表・`tests/run_tests.py` も同時に更新する。
 - 対応アバターを増やしたら、READMEの表に足す。
 
 ## 変更の確認
-文書の変更は差分と関連手順の整合を確認する。スクリプトの動作に関わる変更では、`work/`で衣装を1着使い、変えた処理に必要な工程の出力と画像を見る。BlenderとUnityは、対象の出力や挙動を確認するために必要な場合だけ使う。引数は各スクリプトの先頭にある。
+- 文書の変更は差分・内部リンク切れ・関連手順との整合を確認する。
+- スクリプトの変更は、まず `python tests/run_tests.py` で合成フィクスチャの全スクリプト回帰テストを通し、必要に応じて `work/` の実衣装でも画像と出力を確認する。
 
 | スクリプト | 合格の目安 |
 |---|---|
-| `inspect_avatar.py` | シーンを変更せず、`== アバター検査` で面数・ランク・要確認項目が出力される |
-| `render_views.py` | 4方向の画像が撮れ、破綻がない |
-| `check_mesh.py` | `TOPOLOGY`、`DENSITY`、`POLYGONS`、`UV`がok。アトラスごとに`uv_overlap_pixels`、`uv_flipped`、`uv_out_of_bounds`が0。共有時は`ATLAS`もok。意図的な再利用面は面数と見え方を照合する。`self_intersections`、`inconsistent_normals`は0 |
-| `sculpt_folds.py` | 実行後も`check_mesh.py`の`self_intersections`が0 |
-| `paint_garment.py` | セル調の画像で、縫い線が途切れず、影が縞にならない。`--maps`はUnityの寄り画像でも見る |
-| `skin_garment.py` | `unassigned 0`、`max influences`が4以下 |
-| `check_poses.py` | `poke`が変更前より増えない |
-| `export_garment.py` | `REIMPORT matches`。`REPORT`に三角形数が出る |
-| `OutfitCheck.cs` | バッチ検査は `OUTFIT RESULT ok` と今回の画像を照合。最終Prefabは[着用確認の手順](skills/vrchat-outfit-modelling/references/unity-verification.md)で確認 |
+| `measure_avatar.py` | シーンを変更せず `HEIGHT_M` / `RIG_DETECT` / `MESH` を出力。`--rig-profile-out` で `rig.json` を生成 |
+| `inspect_avatar.py` | シーンを変更せず `== アバター検査` で面数・推定VRAM・ランク・非多様体・循環参照を出力（`--mode` 切替可） |
+| `simulate_cloth.py` | 1m複製でシミュレーション保存し、仮ポーズ撮影（`elbows_bent` X軸含む）が破綻しない |
+| `check_mesh.py` | 単体・複数パーツで `TOPOLOGY`・`DENSITY`・`POLYGONS`・`UV`（共有時は `ATLAS`）・`--check-weights` を判定。`--strict` がHard Failで終了コード2を返す |
+| `compare_shape.py` | 双方向の `p95_mm` / `max_mm` を出力し、上限超過時にエラー終了する |
+| `diagnose_topology.py` | `POSE.json` と6方向画像を出力。`--folds`・`--compare-rest`・`--highlight-defects` が機能する |
+| `render_views.py` | 4方向、ワイヤー、セル調、`--face-orientation`、`--closeup-bone` が破綻なく撮れる |
+| `bake_maps.py` | `_BakedNormal.png` / `_BakedAO.png` / `_Curvature.png` を出力（OpenGL/DirectX対応、パーツ隔離） |
+| `sculpt_folds.py` | `--export-only` および補助シワ実行後に `paint.npz` を出力し、`check_mesh.py --strict` の `self_intersections` が0 |
+| `paint_garment.py` | Colorと `--maps`（BakedNormal使用時は補助シワ法線を二重合成しない、`--pbr` 出力可）が正常生成される |
+| `skin_garment.py` | `unassigned 0`・`max influences <= 4`・`unnormalized 0`、`--clean-non-deform` と `--check-symmetry` が動作 |
+| `check_poses.py` | T/Aポーズ・ねじれ/開脚・複合/中間Shape Key・`--check-layers`・`--cover-range`・`INTERSECTION` が動作し、`REST` 固定アーマチュアでも自動で `POSE` 評価する |
+| `export_garment.py` | `Pin` 等の非Deformグループを安全整理し、`REIMPORT matches`・`REPORT` を出力（`--static` / `--triangulate` 含む） |
+| `OutfitCheck.cs` | 複製プロジェクトで `OUTFIT RESULT ok`、Animator/WD・EX Parameters・Constraints・PhysBone発振ログと画像を照合 |
 
-- 数値が合格でも画像を見る。測定は近似で、見落としがある。
-- `OutfitCheck.cs`は、アバターのUnityプロジェクトを複製した検証用で動かす。そのプロジェクトをUnityで開いたままだと動かない。
-- 確認できなかった項目は、未確認として報告する。
+- 数値が合格でも必ず画像を見る。確認できなかった項目（Unity実機・VRChatクライアント等）は「未確認」として報告する。

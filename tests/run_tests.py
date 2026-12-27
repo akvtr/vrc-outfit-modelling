@@ -1,0 +1,718 @@
+"""Synthetic end-to-end regression test suite for vrc-outfit-modelling.
+
+Uses strictly procedural Blender primitives (zero purchased avatar assets) to verify every
+bundled script, CLI contract, mode/REST-pose guard, A-pose rig profile, non-manifold & weight
+audits, baking/painting pipeline, FBX reimport verification, C# structural integrity, and
+Markdown internal links.
+
+Usage:
+  python tests/run_tests.py
+  BLENDER_BIN="/path/to/blender" python tests/run_tests.py
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SKILL_DIR = ROOT / "skills" / "vrchat-outfit-modelling"
+SCRIPTS_DIR = SKILL_DIR / "scripts"
+
+FIXTURE_BUILDER = r'''
+import math
+import os
+import sys
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
+
+out_dir = sys.argv[sys.argv.index("--") + 1]
+
+
+def clear_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def add_uv_grid(mesh, u0, u1, v0, v1, flip=False):
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    uv_layer = bm.loops.layers.uv.verify()
+    # Simple cylindrical/box unwrap into [u0, u1] x [v0, v1] with clean non-overlapping faces.
+    bm.faces.ensure_lookup_table()
+    cols = max(1, int(math.ceil(math.sqrt(len(bm.faces)))))
+    rows = max(1, int(math.ceil(len(bm.faces) / cols)))
+    du = (u1 - u0) / cols
+    dv = (v1 - v0) / rows
+    pad_u = du * 0.14
+    pad_v = dv * 0.14
+    for idx, f in enumerate(bm.faces):
+        r, c = divmod(idx, cols)
+        x0, x1 = u0 + c * du + pad_u, u0 + (c + 1) * du - pad_u
+        y0, y1 = v0 + r * dv + pad_v, v0 + (r + 1) * dv - pad_v
+        n = len(f.loops)
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] if n == 4 else [
+            (0.5 * (x0 + x1) + 0.45 * (x1 - x0) * math.cos(2 * math.pi * k / n),
+             0.5 * (y0 + y1) + 0.45 * (y1 - y0) * math.sin(2 * math.pi * k / n))
+            for k in range(n)
+        ]
+        if flip:
+            pts = list(reversed(pts))
+        for loop, uv in zip(f.loops, pts):
+            loop[uv_layer].uv = uv
+    bm.to_mesh(mesh)
+    bm.free()
+
+
+def make_cylinder_shell(name, radius, z0, z1, segs=16, rings=8, cap=False):
+    bm = bmesh.new()
+    ring_verts = []
+    for r in range(rings + 1):
+        t = r / rings
+        z = z0 + (z1 - z0) * t
+        # Non-uniform spacing so edge_spread >= 2.5 when needed.
+        rad = radius * (1.0 + 0.05 * math.sin(t * math.pi))
+        verts = []
+        for s in range(segs):
+            ang = 2 * math.pi * s / segs
+            verts.append(bm.verts.new((rad * math.cos(ang), rad * math.sin(ang), z)))
+        ring_verts.append(verts)
+    for r in range(rings):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            bm.faces.new((ring_verts[r][s], ring_verts[r][sn], ring_verts[r + 1][sn], ring_verts[r + 1][s]))
+    if cap:
+        bm.faces.new(list(reversed(ring_verts[0])))
+        bm.faces.new(ring_verts[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    for p in obj.data.polygons:
+        p.use_smooth = True
+    return obj
+
+
+def set_uv_part(obj, part_id):
+    attr = obj.data.attributes.new("uv_part", "INT", "FACE")
+    attr.data.foreach_set("value", [part_id] * len(obj.data.polygons))
+
+
+def build_armature(name, bone_specs, scale=1.0, rot_x_deg=0.0):
+    arm_data = bpy.data.armatures.new(name)
+    arm_obj = bpy.data.objects.new(name, arm_data)
+    bpy.context.scene.collection.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    created = {}
+    for bname, parent_name, head, tail in bone_specs:
+        eb = arm_data.edit_bones.new(bname)
+        eb.head = Vector(head)
+        eb.tail = Vector(tail)
+        eb.use_deform = True
+        if parent_name:
+            eb.parent = created[parent_name]
+        created[bname] = eb
+    bpy.ops.object.mode_set(mode="OBJECT")
+    if scale != 1.0 or rot_x_deg != 0.0:
+        # Express bones in scaled space so world positions stay identical to metre coordinates.
+        inv = (Matrix.Rotation(math.radians(rot_x_deg), 4, "X") @ Matrix.Scale(scale, 4)).inverted()
+        bpy.ops.object.mode_set(mode="EDIT")
+        for eb in arm_data.edit_bones:
+            eb.head = inv @ eb.head
+            eb.tail = inv @ eb.tail
+        bpy.ops.object.mode_set(mode="OBJECT")
+        arm_obj.rotation_euler = (math.radians(rot_x_deg), 0.0, 0.0)
+        arm_obj.scale = (scale, scale, scale)
+    bpy.context.view_layer.update()
+    return arm_obj
+
+
+def assign_body_weights(body, arm, bone_names):
+    body.parent = arm
+    body.matrix_parent_inverse = arm.matrix_world.inverted()
+    body.modifiers.new("Armature", "ARMATURE").object = arm
+    groups = {n: body.vertex_groups.new(name=n) for n in bone_names.values()}
+    for v in body.data.vertices:
+        wpos = body.matrix_world @ v.co
+        if wpos.z < 0.72:
+            if wpos.x >= 0:
+                groups[bone_names["UpperLeg.L"]].add([v.index], 1.0, "REPLACE")
+            else:
+                groups[bone_names["UpperLeg.R"]].add([v.index], 1.0, "REPLACE")
+        elif wpos.z < 0.84:
+            groups[bone_names["Spine"]].add([v.index], 1.0, "REPLACE")
+        else:
+            if wpos.y < -0.05 and wpos.x > 0.02 and "Breast_L" in groups:
+                groups["Breast_L"].add([v.index], 0.6, "REPLACE")
+                groups[bone_names["Chest"]].add([v.index], 0.4, "REPLACE")
+            elif wpos.y < -0.05 and wpos.x < -0.02 and "Breast_R" in groups:
+                groups["Breast_R"].add([v.index], 0.6, "REPLACE")
+                groups[bone_names["Chest"]].add([v.index], 0.4, "REPLACE")
+            else:
+                groups[bone_names["Chest"]].add([v.index], 1.0, "REPLACE")
+
+
+def add_body_shape_keys(body):
+    body.shape_key_add(name="Basis", from_mix=False)
+    for kname, fn in (
+        ("Breasts_big", lambda p: Vector((0, -0.02, 0)) if (0.84 <= p.z <= 0.96 and p.y < 0) else Vector()),
+        ("Waist_slim", lambda p: Vector((-p.x * 0.12, -p.y * 0.12, 0)) if (0.72 <= p.z <= 0.84) else Vector()),
+        ("Chest_2_OFF", lambda p: Vector((-p.x * 0.9, -p.y * 0.9, 0)) if (0.85 <= p.z <= 0.95) else Vector()),
+    ):
+        sk = body.shape_key_add(name=kname, from_mix=False)
+        sk.value = 0.0
+        inv = body.matrix_world.inverted()
+        for i, v in enumerate(body.data.vertices):
+            wp = body.matrix_world @ v.co
+            sk.data[i].co = inv @ (wp + fn(wp))
+
+
+# --- Fixture A: T-pose with Unity 0.01 scale, multi-part garment, static prop, and BadMesh ---
+clear_scene()
+t_bones = [
+    ("Hips", None, (0, 0, 0.72), (0, 0, 0.76)),
+    ("Spine", "Hips", (0, 0, 0.76), (0, 0, 0.84)),
+    ("Chest", "Spine", (0, 0, 0.84), (0, 0, 0.98)),
+    ("Neck", "Chest", (0, 0, 0.98), (0, 0, 1.05)),
+    ("Head", "Neck", (0, 0, 1.05), (0, 0, 1.22)),
+    ("Breast_L", "Chest", (0.04, -0.05, 0.90), (0.04, -0.10, 0.90)),
+    ("Breast_R", "Chest", (-0.04, -0.05, 0.90), (-0.04, -0.10, 0.90)),
+    ("Shoulder.L", "Chest", (0.03, 0, 0.96), (0.08, 0, 0.96)),
+    ("UpperArm.L", "Shoulder.L", (0.08, 0, 0.96), (0.28, 0, 0.96)),
+    ("LowerArm.L", "UpperArm.L", (0.28, 0, 0.96), (0.46, 0, 0.96)),
+    ("Shoulder.R", "Chest", (-0.03, 0, 0.96), (-0.08, 0, 0.96)),
+    ("UpperArm.R", "Shoulder.R", (-0.08, 0, 0.96), (-0.28, 0, 0.96)),
+    ("LowerArm.R", "UpperArm.R", (-0.28, 0, 0.96), (-0.46, 0, 0.96)),
+    ("UpperLeg.L", "Hips", (0.06, 0, 0.70), (0.06, 0, 0.38)),
+    ("LowerLeg.L", "UpperLeg.L", (0.06, 0, 0.38), (0.06, 0, 0.04)),
+    ("Foot.L", "LowerLeg.L", (0.06, 0, 0.04), (0.06, -0.10, 0.02)),
+    ("UpperLeg.R", "Hips", (-0.06, 0, 0.70), (-0.06, 0, 0.38)),
+    ("LowerLeg.R", "UpperLeg.R", (-0.06, 0, 0.38), (-0.06, 0, 0.04)),
+    ("Foot.R", "LowerLeg.R", (-0.06, 0, 0.04), (-0.06, -0.10, 0.02)),
+]
+arm = build_armature("Armature", t_bones, scale=0.01, rot_x_deg=90.0)
+
+body = make_cylinder_shell("Body_base", 0.11, 0.05, 1.02, segs=24, rings=20)
+add_uv_grid(body.data, 0.02, 0.98, 0.02, 0.98)
+body_mat = bpy.data.materials.new("BodyMat")
+body.data.materials.append(body_mat)
+t_map = {n: n for n, _, _, _ in t_bones}
+assign_body_weights(body, arm, t_map)
+add_body_shape_keys(body)
+
+# VRChat head mesh conventionally named "Body" with facial Shape Keys.
+head = make_cylinder_shell("Body", 0.08, 1.04, 1.22, segs=12, rings=4)
+add_uv_grid(head.data, 0.02, 0.98, 0.02, 0.98)
+head.data.materials.append(body_mat)
+head.shape_key_add(name="Basis", from_mix=False)
+for expr in ("vrc.v_aa", "Smile", "Blink"):
+    k = head.shape_key_add(name=expr, from_mix=False)
+    k.data[0].co.y -= 0.005
+
+shared_mat = bpy.data.materials.new("OutfitMat")
+
+inner = make_cylinder_shell("InnerTop", 0.125, 0.68, 0.98, segs=20, rings=10)
+add_uv_grid(inner.data, 0.02, 0.48, 0.02, 0.96)
+inner.data.materials.append(shared_mat)
+set_uv_part(inner, 0)
+# Temporary Cloth Pin vertex group to test non-deform cleanup in skin_garment & export_garment.
+pin = inner.vertex_groups.new(name="Pin")
+for v in inner.data.vertices:
+    if v.co.z > 0.94:
+        pin.add([v.index], 1.0, "REPLACE")
+
+outer = make_cylinder_shell("OuterJacket", 0.145, 0.66, 0.99, segs=20, rings=10)
+add_uv_grid(outer.data, 0.52, 0.98, 0.02, 0.96)
+outer.data.materials.append(shared_mat)
+set_uv_part(outer, 1)
+
+high = make_cylinder_shell("HighTop", 0.126, 0.68, 0.98, segs=36, rings=20)
+add_uv_grid(high.data, 0.02, 0.48, 0.02, 0.96)
+high.data.materials.append(shared_mat)
+
+# Static hard-surface prop (no Armature).
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=0.18)
+bmesh.ops.bevel(bm, geom=list(bm.edges), offset=0.015, segments=1, affect="EDGES")
+bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+prop_mesh = bpy.data.meshes.new("StaticBox")
+bm.to_mesh(prop_mesh)
+bm.free()
+prop = bpy.data.objects.new("StaticBox", prop_mesh)
+bpy.context.scene.collection.objects.link(prop)
+add_uv_grid(prop.data, 0.05, 0.95, 0.05, 0.95)
+prop.data.materials.append(bpy.data.materials.new("PropMat"))
+
+# Defective mesh testing wire_edges, bowtie non_manifold_vertices, duplicate_faces, N-gon, sharp edge without UV seam, flipped UV.
+bm = bmesh.new()
+v0 = bm.verts.new((0.0, 0.0, 0.5))
+v1 = bm.verts.new((0.1, 0.0, 0.5))
+v2 = bm.verts.new((0.1, 0.1, 0.5))
+v3 = bm.verts.new((0.0, 0.1, 0.5))
+v4 = bm.verts.new((-0.05, 0.05, 0.5))
+f_ngon = bm.faces.new((v0, v1, v2, v3, v4))
+# Bowtie vertex at v2 sharing only one vertex with a second triangle:
+v5 = bm.verts.new((0.2, 0.1, 0.5))
+v6 = bm.verts.new((0.2, 0.2, 0.5))
+bm.faces.new((v2, v5, v6))
+# Adjacent quad sharing edge (v1, v2):
+v7 = bm.verts.new((0.2, 0.0, 0.5))
+f_adj = bm.faces.new((v1, v7, v5, v2))
+# Another 2-face edge (v7, v5) marked sharp with stitched UV to test sharp_edges_without_uv_seam:
+v9 = bm.verts.new((0.3, 0.05, 0.55))
+bm.faces.new((v7, v9, v5))
+# Third face on edge (v1, v2) creates >2 faces on one edge:
+v8 = bm.verts.new((0.15, 0.05, 0.6))
+bm.faces.new((v1, v2, v8))
+# Wire edge (cloth sewing leftover):
+vw0 = bm.verts.new((0.3, 0.0, 0.5))
+vw1 = bm.verts.new((0.3, 0.1, 0.5))
+bm.edges.new((vw0, vw1))
+uv_layer = bm.loops.layers.uv.verify()
+for f in bm.faces:
+    f.smooth = True
+    for loop in f.loops:
+        # Deliberately inverted UV (u, -v) & shared across sharp edge (v7, v5)
+        loop[uv_layer].uv = (0.5 + loop.vert.co.x, 0.5 - loop.vert.co.y)
+for e in bm.edges:
+    if set(e.verts) == {v7, v5}:
+        e.smooth = False
+bad_mesh = bpy.data.meshes.new("BadMesh")
+bm.to_mesh(bad_mesh)
+bm.free()
+bad_obj = bpy.data.objects.new("BadMesh", bad_mesh)
+bpy.context.scene.collection.objects.link(bad_obj)
+bad_obj.data.materials.append(shared_mat)
+
+t_blend = os.path.join(out_dir, "synthetic_tpose.blend")
+bpy.ops.wm.save_as_mainfile(filepath=t_blend)
+
+# Export T-pose avatar as FBX for measure_avatar.py FBX test.
+bpy.ops.object.select_all(action="DESELECT")
+for o in (arm, body, head):
+    o.select_set(True)
+bpy.context.view_layer.objects.active = arm
+bpy.ops.export_scene.fbx(
+    filepath=os.path.join(out_dir, "synthetic_tpose.fbx"),
+    use_selection=True, object_types={"ARMATURE", "MESH"},
+    apply_scale_options="FBX_SCALE_ALL", add_leaf_bones=False, bake_anim=False,
+)
+
+# --- Fixture B: A-pose (35 deg downward arms) + VRoid bone names + REST mode + saved in EDIT mode ---
+clear_scene()
+a_rad = math.radians(35.0)
+dx, dz = 0.20 * math.cos(a_rad), -0.20 * math.sin(a_rad)
+a_bones = [
+    ("J_Bip_C_Hips", None, (0, 0, 0.72), (0, 0, 0.76)),
+    ("J_Bip_C_Spine", "J_Bip_C_Hips", (0, 0, 0.76), (0, 0, 0.84)),
+    ("J_Bip_C_Chest", "J_Bip_C_Spine", (0, 0, 0.84), (0, 0, 0.98)),
+    ("J_Bip_C_Neck", "J_Bip_C_Chest", (0, 0, 0.98), (0, 0, 1.05)),
+    ("J_Bip_C_Head", "J_Bip_C_Neck", (0, 0, 1.05), (0, 0, 1.22)),
+    ("J_Bip_L_Shoulder", "J_Bip_C_Chest", (0.03, 0, 0.96), (0.08, 0, 0.96)),
+    ("J_Bip_L_UpperArm", "J_Bip_L_Shoulder", (0.08, 0, 0.96), (0.08 + dx, 0, 0.96 + dz)),
+    ("J_Bip_L_LowerArm", "J_Bip_L_UpperArm", (0.08 + dx, 0, 0.96 + dz), (0.08 + 2 * dx, 0, 0.96 + 2 * dz)),
+    ("J_Bip_R_Shoulder", "J_Bip_C_Chest", (-0.03, 0, 0.96), (-0.08, 0, 0.96)),
+    ("J_Bip_R_UpperArm", "J_Bip_R_Shoulder", (-0.08, 0, 0.96), (-0.08 - dx, 0, 0.96 + dz)),
+    ("J_Bip_R_LowerArm", "J_Bip_R_UpperArm", (-0.08 - dx, 0, 0.96 + dz), (-0.08 - 2 * dx, 0, 0.96 + 2 * dz)),
+    ("J_Bip_L_UpperLeg", "J_Bip_C_Hips", (0.06, 0, 0.70), (0.06, 0, 0.38)),
+    ("J_Bip_L_LowerLeg", "J_Bip_L_UpperLeg", (0.06, 0, 0.38), (0.06, 0, 0.04)),
+    ("J_Bip_L_Foot", "J_Bip_L_LowerLeg", (0.06, 0, 0.04), (0.06, -0.10, 0.02)),
+    ("J_Bip_R_UpperLeg", "J_Bip_C_Hips", (-0.06, 0, 0.70), (-0.06, 0, 0.38)),
+    ("J_Bip_R_LowerLeg", "J_Bip_R_UpperLeg", (-0.06, 0, 0.38), (-0.06, 0, 0.04)),
+    ("J_Bip_R_Foot", "J_Bip_R_LowerLeg", (-0.06, 0, 0.04), (-0.06, -0.10, 0.02)),
+]
+arm_a = build_armature("Armature", a_bones)
+# Deliberately save in REST mode to verify scripts force POSE evaluation!
+arm_a.data.pose_position = "REST"
+body_a = make_cylinder_shell("BodyBase", 0.11, 0.05, 1.02, segs=20, rings=16)
+add_uv_grid(body_a.data, 0.02, 0.98, 0.02, 0.98)
+a_map = {
+    "Spine": "J_Bip_C_Spine", "Chest": "J_Bip_C_Chest",
+    "UpperLeg.L": "J_Bip_L_UpperLeg", "UpperLeg.R": "J_Bip_R_UpperLeg",
+}
+assign_body_weights(body_a, arm_a, a_map)
+shirt_a = make_cylinder_shell("ShirtA", 0.13, 0.68, 0.98, segs=20, rings=10)
+add_uv_grid(shirt_a.data, 0.05, 0.95, 0.05, 0.95)
+assign_body_weights(shirt_a, arm_a, a_map)
+# Deliberately leave Blender in EDIT mode when saving to verify ensure_object_mode() guards!
+bpy.context.view_layer.objects.active = shirt_a
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "synthetic_apose.blend"))
+print("FIXTURES_READY")
+'''
+
+
+def find_blender():
+    env = os.environ.get("BLENDER_BIN")
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("blender")
+    if found:
+        return found
+    candidates = sorted(
+        glob.glob(r"C:\Program Files\Blender Foundation\Blender *\blender.exe")
+        + glob.glob("/Applications/Blender.app/Contents/MacOS/Blender"),
+        reverse=True,
+    )
+    if candidates:
+        return candidates[0]
+    raise RuntimeError("Blender executable not found. Set BLENDER_BIN or install Blender.")
+
+
+def run_cmd(cmd, expect_code=0, label=""):
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != expect_code:
+        raise AssertionError(
+            f"[{label}] expected exit {expect_code}, got {proc.returncode}\n"
+            f"CMD: {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return proc.stdout, proc.stderr
+
+
+def blender_cmd(blender, blend, script, args):
+    cmd = [blender, "-b"]
+    if blend:
+        cmd.append(str(blend))
+    cmd += ["--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
+            "--python", str(script), "--", *[str(a) for a in args]]
+    return cmd
+
+
+def check_markdown_links():
+    link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+    broken = []
+    for md in list(ROOT.glob("*.md")) + list(SKILL_DIR.rglob("*.md")):
+        text = md.read_text(encoding="utf-8")
+        for target in link_re.findall(text):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            rel_path = target.split("#", 1)[0]
+            if not rel_path:
+                continue
+            resolved = (md.parent / rel_path).resolve()
+            if not resolved.exists():
+                broken.append(f"{md.relative_to(ROOT)} -> {target}")
+    if broken:
+        raise AssertionError("Broken Markdown links:\n" + "\n".join(broken))
+    print("PASS markdown_links (0 broken links)")
+
+
+def check_outfitcheck_cs():
+    cs_path = SCRIPTS_DIR / "OutfitCheck.cs"
+    src = cs_path.read_text(encoding="utf-8")
+    # Strip string literals and line comments before checking brace/paren balance.
+    stripped = re.sub(r"//.*", "", src)
+    stripped = re.sub(r'"(?:\\.|[^"\\])*"', '""', stripped)
+    for open_c, close_c in (("{", "}"), ("(", ")"), ("[", "]")):
+        if stripped.count(open_c) != stripped.count(close_c):
+            raise AssertionError(f"Unbalanced {open_c}{close_c} in OutfitCheck.cs")
+    required_symbols = [
+        "FindTransform", "CheckAnimatorAndParameters", "CheckConstraints",
+        "PLAY_SETTLE", "aPoseDeg", "CullBack", "ResolveShader", "_MatCapMask.png",
+    ]
+    for sym in required_symbols:
+        if sym not in src:
+            raise AssertionError(f"Missing expected feature {sym!r} in OutfitCheck.cs")
+    print("PASS OutfitCheck.cs static structure & feature audit")
+
+
+def main():
+    blender = find_blender()
+    uv = shutil.which("uv")
+    if not uv:
+        raise RuntimeError("uv executable not found.")
+    print(f"Using Blender: {blender}")
+    print(f"Using uv:      {uv}")
+
+    check_markdown_links()
+    check_outfitcheck_cs()
+
+    with tempfile.TemporaryDirectory(prefix="vrc_outfit_test_") as tmp:
+        tmp_path = Path(tmp)
+        builder_py = tmp_path / "build_fixtures.py"
+        builder_py.write_text(FIXTURE_BUILDER, encoding="utf-8")
+        out, _ = run_cmd(blender_cmd(blender, None, builder_py, [tmp_path]), label="build_fixtures")
+        assert "FIXTURES_READY" in out
+
+        t_blend = tmp_path / "synthetic_tpose.blend"
+        t_fbx = tmp_path / "synthetic_tpose.fbx"
+        a_blend = tmp_path / "synthetic_apose.blend"
+
+        # 1. measure_avatar.py on FBX (VRChat "Body" skip + rig profile) and A-pose blend
+        rig_t = tmp_path / "rig_t.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, None, SCRIPTS_DIR / "measure_avatar.py",
+                        [t_fbx, "--rig-profile-out", rig_t]),
+            label="measure_avatar_fbx",
+        )
+        assert "KEYS Body skipped" in out and "Breasts_big" in out
+        assert json.loads(rig_t.read_text(encoding="utf-8"))["rest_pose"] == "T"
+        print("PASS measure_avatar.py (FBX + Body head skip + T-pose profile)")
+
+        rig_a = tmp_path / "rig_a.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, None, SCRIPTS_DIR / "measure_avatar.py",
+                        [a_blend, "--rig-profile-out", rig_a]),
+            label="measure_avatar_apose",
+        )
+        prof_a = json.loads(rig_a.read_text(encoding="utf-8"))
+        assert prof_a["rest_pose"] == "A" and 28.0 <= prof_a["a_pose_arm_deg"] <= 42.0, prof_a
+        assert prof_a["bones"]["UpperArm.L"] == "J_Bip_L_UpperArm", prof_a
+        print(f"PASS measure_avatar.py (A-pose {prof_a['a_pose_arm_deg']} deg + VRoid bone auto-map)")
+
+        # 2. inspect_avatar.py (avatar, outfit, prop)
+        insp_json = tmp_path / "inspect.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "inspect_avatar.py",
+                        ["--target", "PC", "--mode", "outfit", "--json-out", insp_json]),
+            label="inspect_avatar_outfit",
+        )
+        assert "== アバター検査 (PC / mode=outfit)" in out and "推定テクスチャVRAM" in out
+        assert "リップシンク" not in out
+        print("PASS inspect_avatar.py (outfit mode + VRAM + JSON)")
+
+        # 3. check_mesh.py (clean multi-part, hard_surface, and BadMesh --strict fail)
+        mesh_json = tmp_path / "mesh_ok.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garments", "InnerTop,OuterJacket", "--kinds", "top,outer",
+                         "--body", "Body_base", "--shared-uv", "--budget", "20000",
+                         "--uv-image", tmp_path / "atlas.png", "--json-out", mesh_json, "--strict"]),
+            label="check_mesh_clean_multi",
+        )
+        assert "ATLAS ALL ok" in out and (tmp_path / "atlas.png").exists()
+        run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "StaticBox", "--kind", "hard_surface", "--strict"]),
+            label="check_mesh_hard_surface",
+        )
+        bad_json = tmp_path / "mesh_bad.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "BadMesh", "--json-out", bad_json, "--strict"]),
+            expect_code=2,
+            label="check_mesh_bad_strict",
+        )
+        bad_data = json.loads(bad_json.read_text(encoding="utf-8"))["parts"]["BadMesh"]
+        assert bad_data["wire_edges"] >= 1, bad_data
+        assert bad_data["non_manifold_vertices"] >= 1, bad_data
+        assert bad_data["faces_over_four_sides"] >= 1, bad_data
+        assert bad_data["sharp_edges_without_uv_seam"] >= 1, bad_data
+        assert bad_data["uv_flipped"] >= 1, bad_data
+        print("PASS check_mesh.py (clean shared-atlas, hard_surface, and strict defect detection)")
+
+        # 4. compare_shape.py
+        cmp_json = tmp_path / "compare.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "compare_shape.py",
+                        ["--reference", "HighTop", "--garment", "InnerTop",
+                         "--samples", "2000", "--p95-mm", "5.0", "--json-out", cmp_json]),
+            label="compare_shape",
+        )
+        assert json.loads(cmp_json.read_text(encoding="utf-8"))["passed"] is True
+        print("PASS compare_shape.py")
+
+        # 5. simulate_cloth.py (5-frame smoke + fixed elbows_bent pose preview)
+        sim_blend = tmp_path / "sim.blend"
+        sim_prev = tmp_path / "sim_prev"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "simulate_cloth.py",
+                        ["--body", "Body_base", "--garment", "InnerTop", "--frames", "5", "--substeps", "4",
+                         "--out", sim_blend, "--pose-preview-dir", sim_prev,
+                         "--preview-pose", "elbows_bent", "--rig-profile", rig_t]),
+            label="simulate_cloth",
+        )
+        assert "SIM InnerTop" in out and (sim_prev / "preview3a_elbows_bent_front.png").exists()
+        print("PASS simulate_cloth.py (1m sim + fixed elbows_bent preview)")
+
+        # 6. bake_maps.py
+        bake_dir = tmp_path / "bakes"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "bake_maps.py",
+                        ["--low", "InnerTop", "--high", "HighTop", "--body", "Body_base",
+                         "--out-dir", bake_dir, "--prefix", "Test", "--size", "128", "--samples", "4"]),
+            label="bake_maps",
+        )
+        assert (bake_dir / "Test_BakedNormal.png").exists()
+        assert (bake_dir / "Test_BakedAO.png").exists()
+        assert (bake_dir / "Test_Curvature.png").exists()
+        print("PASS bake_maps.py (Normal + AO + Curvature)")
+
+        # 7. sculpt_folds.py (--export-only) + paint_garment.py (uv run: Color + --maps --pbr + --guide)
+        npz_path = tmp_path / "paint.npz"
+        run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "sculpt_folds.py",
+                        ["--garments", "InnerTop,OuterJacket", "--body", "Body_base",
+                         "--export-only", "--data", npz_path]),
+            label="sculpt_folds_export",
+        )
+        paint_cfg = {
+            "size": 128,
+            "light": [-0.35, -0.65, 0.68],
+            "shadow_style": {"tint": [0.7, 0.7, 0.8], "pale_tint": [0.85, 0.85, 0.9]},
+            "matcap_suffix": "_MatCapMask",
+            "pbr": {"default_roughness": 0.7, "parts": {"1": {"roughness": 0.3, "metallic": 0.8}}},
+            "fold_shade": [0.05, 0.2], "fold_deep": [0.2, 0.4], "fold_light": [0.1, 0.3],
+            "occlusion_shade": [0.45, 0.75], "occlusion_deep": [0.2, 0.45],
+            "panels": {"0": "cloth", "1": "trim"},
+            "names": {"0": "INNER", "1": "OUTER"},
+            "materials": {
+                "cloth": {"base": "#E0DDD8", "shade": "#B8B4AE", "deep": "#908C86", "light": "#F5F2EE"},
+                "trim": {"base": "#334466", "shade": "#22304A", "deep": "#162035", "light": "#4A6088"},
+            },
+        }
+        paint_json = tmp_path / "paint.json"
+        paint_json.write_text(json.dumps(paint_cfg), encoding="utf-8")
+        color_png = tmp_path / "Test_Color.png"
+        run_cmd(
+            [uv, "run", str(SCRIPTS_DIR / "paint_garment.py"),
+             "--data", str(npz_path), "--paint", str(paint_json), "--out", str(color_png),
+             "--baked-normal", str(bake_dir / "Test_BakedNormal.png"),
+             "--baked-ao", str(bake_dir / "Test_BakedAO.png"), "--guide"],
+            label="paint_garment_color",
+        )
+        run_cmd(
+            [uv, "run", str(SCRIPTS_DIR / "paint_garment.py"),
+             "--data", str(npz_path), "--paint", str(paint_json), "--out", str(color_png),
+             "--baked-normal", str(bake_dir / "Test_BakedNormal.png"),
+             "--baked-ao", str(bake_dir / "Test_BakedAO.png"), "--maps", "--pbr"],
+            label="paint_garment_maps",
+        )
+        for suffix in ("_Color.png", "_EditTarget.png", "_Guide.png", "_Normal.png",
+                       "_ShadowColor.png", "_AO.png", "_MatCapMask.png", "_Roughness.png", "_Metallic.png"):
+            assert (tmp_path / f"Test{suffix}").exists(), f"Missing Test{suffix}"
+        print("PASS sculpt_folds.py + paint_garment.py (Color + Guide + RNM Maps + PBR)")
+
+        # 8. skin_garment.py (layer-chain + breast-dampen + clean-non-deform + symmetry) + weight check
+        skinned_blend = tmp_path / "skinned.blend"
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "skin_garment.py",
+                        ["--body", "Body_base", "--garments", "InnerTop,OuterJacket", "--layer-chain",
+                         "--keys", "Breasts_big,Waist_slim", "--prefixes", "In_,Out_",
+                         "--breast-dampen", "1.0,0.25", "--clean-non-deform", "--check-symmetry",
+                         "--out", skinned_blend]),
+            label="skin_garment",
+        )
+        assert "BREAST_DAMPEN OuterJacket" in out and "SYMMETRY OuterJacket" in out
+        run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garments", "InnerTop,OuterJacket", "--kinds", "top,outer",
+                         "--body", "Body_base", "--shared-uv", "--check-weights", "--strict"]),
+            label="check_mesh_weights_strict",
+        )
+        print("PASS skin_garment.py + check_mesh.py --check-weights --strict")
+
+        # 9. diagnose_topology.py (--folds + --compare-rest + --highlight-defects)
+        diag_dir = tmp_path / "diag"
+        run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "diagnose_topology.py",
+                        ["--garment", "InnerTop", "--out", diag_dir, "--pose", "arms_down",
+                         "--rig-profile", rig_t, "--folds", "--compare-rest", "--resolution", "256"]),
+            label="diagnose_topology_rest_compare",
+        )
+        assert (diag_dir / "arms_down.json").exists() and (diag_dir / "arms_down_front.png").exists()
+        diag_bad = tmp_path / "diag_bad"
+        run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "diagnose_topology.py",
+                        ["--garment", "BadMesh", "--out", diag_bad, "--highlight-defects", "--resolution", "256"]),
+            label="diagnose_topology_defects",
+        )
+        assert json.loads((diag_bad / "current.json").read_text(encoding="utf-8"))["defects"]["non_manifold_edges"] >= 1
+        print("PASS diagnose_topology.py (--folds, --compare-rest, --highlight-defects)")
+
+        # 10. check_poses.py (multi-part + layers + twist/wide_stance + combined/intermediate keys + A-pose REST/EDIT guard)
+        pose_report = tmp_path / "poses.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "check_poses.py",
+                        ["--body", "Body_base", "--garments", "InnerTop,OuterJacket", "--check-layers",
+                         "--key-prefixes", "In_,Out_", "--cover-range", "0.15", "--outer-mode", "all",
+                         "--poses", "rest,arms_down,elbows_bent,forearm_twist,wide_stance",
+                         "--keys", "Breasts_big+Waist_slim,Breasts_big@0.5",
+                         "--rig-profile", rig_t, "--no-render", "--report", pose_report, "--out", tmp_path / "poses"]),
+            label="check_poses_multi",
+        )
+        assert "LAYER InnerTop->OuterJacket" in out and "Breasts_big_at_0.5_rest" in out
+        out_a, _ = run_cmd(
+            blender_cmd(blender, a_blend, SCRIPTS_DIR / "check_poses.py",
+                        ["--body", "BodyBase", "--garment", "ShirtA", "--rig-profile", rig_a,
+                         "--poses", "rest,arms_down", "--no-render", "--out", tmp_path / "poses_a"]),
+            label="check_poses_apose_edit_rest_guard",
+        )
+        assert "POSE arms_down" in out_a
+        print("PASS check_poses.py (multi-layer, twist/wide_stance, A+B & A@0.5 keys, A-pose + REST/EDIT guard)")
+
+        # 11. render_views.py (clay, wire, texture, face-orientation, closeup-bone)
+        views_dir = tmp_path / "views"
+        run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "render_views.py",
+                        ["--focus", "InnerTop,OuterJacket", "--show", "InnerTop,OuterJacket,Body_base",
+                         "--body", "Body_base", "--out", views_dir, "--prefix", "clay",
+                         "--views", "front,back", "--resolution", "256",
+                         "--frame-file", views_dir / "frame.json"]),
+            label="render_views_clay",
+        )
+        run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "render_views.py",
+                        ["--focus", "InnerTop", "--out", views_dir, "--prefix", "fo",
+                         "--views", "front", "--resolution", "256", "--face-orientation"]),
+            label="render_views_face_orientation",
+        )
+        run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "render_views.py",
+                        ["--focus", "InnerTop", "--out", views_dir, "--prefix", "bone",
+                         "--views", "front", "--resolution", "256", "--closeup-bone", "UpperArm.L:0.35"]),
+            label="render_views_closeup_bone",
+        )
+        run_cmd(
+            blender_cmd(blender, skinned_blend, SCRIPTS_DIR / "render_views.py",
+                        ["--focus", "InnerTop", "--out", views_dir, "--prefix", "toon",
+                         "--views", "front", "--resolution", "256", "--texture", color_png]),
+            label="render_views_toon",
+        )
+        for f in ("clay_front.png", "fo_front.png", "bone_front.png", "toon_front.png"):
+            assert (views_dir / f).exists(), f"Missing {f}"
+        print("PASS render_views.py (clay, face-orientation, closeup-bone, toon)")
+
+        # 12. export_garment.py (multi-part rigged with Pin cleanup + --triangulate, and --static prop)
+        # Re-add a non-deform Pin group on skinned OuterJacket to verify export_garment strips it safely.
+        add_pin_py = tmp_path / "add_pin.py"
+        add_pin_py.write_text(
+            "import bpy, sys\nobj = bpy.data.objects['OuterJacket']\n"
+            "vg = obj.vertex_groups.new(name='Pin')\nvg.add([0, 1], 1.0, 'REPLACE')\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath)\n",
+            encoding="utf-8",
+        )
+        run_cmd(blender_cmd(blender, skinned_blend, add_pin_py, []), label="add_pin_remnant")
+
+        fbx_out = tmp_path / "Outfit.fbx"
+        exp_json = tmp_path / "export.json"
+        out, _ = run_cmd(
+            blender_cmd(blender, None, SCRIPTS_DIR / "export_garment.py",
+                        ["--blend", skinned_blend, "--garments", "InnerTop,OuterJacket",
+                         "--out", fbx_out, "--budget", "20000", "--triangulate", "--json-out", exp_json]),
+            label="export_garment_rigged",
+        )
+        assert "NOTE removed non-bone vertex groups on OuterJacket: ['Pin']" in out
+        assert "REIMPORT matches" in out and json.loads(exp_json.read_text(encoding="utf-8"))["matched"] is True
+
+        prop_fbx = tmp_path / "StaticBox.fbx"
+        out, _ = run_cmd(
+            blender_cmd(blender, None, SCRIPTS_DIR / "export_garment.py",
+                        ["--blend", t_blend, "--garment", "StaticBox", "--static", "--out", prop_fbx]),
+            label="export_garment_static",
+        )
+        assert "REIMPORT matches" in out
+        print("PASS export_garment.py (rigged + Pin strip + triangulate + static prop + reimport verify)")
+
+    print("\nALL SYNTHETIC REGRESSION TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    main()

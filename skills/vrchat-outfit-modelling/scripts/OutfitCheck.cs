@@ -1,21 +1,23 @@
-// Dresses an avatar with Modular Avatar, builds a processed copy, checks all outfit parts and renders poses.
-// Copy into Assets/Editor of a disposable copy of the avatar's project, then run:
+// Dresses an avatar with Modular Avatar, builds a processed copy, audits bones/Animator/Constraints/PhysBones,
+// and renders poses. Copy into Assets/Editor of a disposable copy of the avatar's project, then run:
 //   Unity.exe -batchmode -quit -projectPath PROJECT -logFile LOG -executeMethod OutfitCheck.Run
 //     -avatar Assets/.../Avatar.prefab -outfit Assets/.../Outfit.fbx [-extra Assets/.../Shorts.fbx]
 //     [-texture Assets/.../Color.png | -textures Top=Assets/.../Top_Color.png,Jacket=Assets/.../Jacket_Color.png]
 //     -body Body_base -keys A,B [-keyPrefix TShirt_] -hide X_OFF -disable Bra -outDir DIR
-//     [-ownRoots CapeRoot,SkirtRoot] [-toggleCheck 1] [-hideParts Jacket,Ribbon]
-//     [-colorSize 2048] [-mapSize 2048] [-bsNormals none|calc|import] [-play 1]
-// -ownRoots names unique, disjoint garment-only subtrees under Merge Armature.
-// First use the FBX to create the prefab. Add PhysBones, colliders and MA Mesh Settings to the prefab,
-// then pass that .prefab as -outfit to test the saved setup without recreating materials or sync.
-// With -play 1 omit -quit. Each declared root must drive a PhysBone. The processed scene
-// stays in the disposable project's Assets folder. Inspect play_*.png even on success.
-// With -toggleCheck 1 each separated part (or those listed in -hideParts) is individually disabled
-// and photographed from front and back to verify no holes, clipping, or baked shadow ghosts remain.
-// Do not pass -nographics: the renders need a GPU. -extra is a preview garment and is not saved.
-// If a texture ends with _Color.png, companion maps beside it from paint_garment.py --maps are used:
-// _Normal, _ShadowColor, _AO, _Foil + _FoilMatCap, optional _Knit (only if present), and optional _OutlineWidthMask.
+//     [-target PC|MOBILE] [-shader lilToon|VRChat/Mobile/Toon Lit|Standard] [-cull back|off]
+//     [-restPose T|A] [-aPoseAngle 35] [-materialPreset Assets/.../preset.json]
+//     [-fullView 0] [-closeView 0] [-ownRoots CapeRoot,SkirtRoot] [-toggleCheck 1] [-hideParts Jacket,Ribbon]
+//     [-colorSize 2048] [-mapSize 2048] [-bsNormals none|calc|import] [-play 1] [-keepAnimator 0|1]
+//
+// Key improvements for general-purpose verification:
+// - Recursive transform lookup (supports nested Body/Garment hierarchies, not only direct children).
+// - Camera framing derived dynamically from garment bounds (overridable via -fullView / -closeView).
+// - Default backface culling (-cull back) so flipped normals are never hidden; pass -cull off for two-sided cloth.
+// - Supports A-pose avatars (-restPose A -aPoseAngle 35) and non-lilToon/Mobile shaders (-shader).
+// - Audits Animator Write Defaults consistency, layer property conflicts, EX Parameter bit budget (<=256),
+//   Constraint dependency cycles / Mobile Unity-Constraint bans, and PhysBone counts + Play Mode oscillation.
+// - Companion maps beside X_Color.png: _Normal, _ShadowColor, _AO, _MatCapMask+_MatCap (or legacy _Foil+_FoilMatCap),
+//   optional _Knit, and optional _OutlineWidthMask.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -26,7 +28,9 @@ using UnityEditor;
 using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Animations;
 using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Avatars.ScriptableObjects;
 using VRC.SDK3.Dynamics.PhysBone.Components;
 using VRC.Dynamics;
 using Object = UnityEngine.Object;
@@ -36,25 +40,44 @@ public static class OutfitCheck
     private const float PositionTolerance = 0.0005f;
     private const float AngleTolerance = 0.5f;
     private const int ImageSize = 1400;
-    private const int BothSides = 0;
+    private const int CullOff = 0;
+    private const int CullBack = 2;
     private const int DefaultColorSize = 2048;
     private const int DefaultMapSize = 2048;
     private const int KnitTextureSize = 512;
-    private const float FullView = 0.42f;
-    private const float CloseView = 0.17f;
-    private const float CloseLift = 0.10f;
     private const float KnitTiling = 18;
     private const float KnitStrength = 0.35f;
     private const string ColorSuffix = "_Color.png";
-    // Starting values close to common VRChat costumes; tune them next to the avatar's own costume.
-    private static readonly Color FirstShadow = new Color(0.72f, 0.62f, 0.84f);
-    private static readonly Color SecondShadow = new Color(0.66f, 0.64f, 0.85f);
-    private static readonly Color RimLight = new Color(0.70f, 0.67f, 0.90f, 0.35f);
-    private static readonly Color OutlineTint = new Color(0.52f, 0.44f, 0.60f);
-    private static readonly Color DeepShadowOverMap = new Color(0.72f, 0.62f, 0.86f);
-    private static readonly Color ShadowEdge = new Color(0.85f, 0.35f, 0.50f);
-    private static readonly Color WarmRim = new Color(1.0f, 0.66f, 0.78f, 0.28f);
+    private const int MaxExParameterBits = 256;
+    private const float OscillationDegThreshold = 3.5f;
+
+    [Serializable]
+    private class MaterialPreset
+    {
+        public float[] shadowColor = { 0.78f, 0.76f, 0.84f, 1.0f };
+        public float[] shadow2ndColor = { 0.68f, 0.68f, 0.78f, 1.0f };
+        public float[] rimColor = { 0.85f, 0.85f, 0.90f, 0.25f };
+        public float[] outlineColor = { 0.45f, 0.45f, 0.50f, 1.0f };
+        public float[] shadowBorderColor = { 0.75f, 0.60f, 0.65f, 1.0f };
+        public float shadowStrength = 0.5f;
+        public float shadowBorder = 0.45f;
+        public float shadowBlur = 0.12f;
+        public float shadow2ndBorder = 0.15f;
+        public float shadow2ndBlur = 0.20f;
+        public float outlineWidth = 0.06f;
+        public float knitTiling = KnitTiling;
+        public float knitStrength = KnitStrength;
+        public float matCapBlend = 0.85f;
+    }
+
     private static readonly List<string> Problems = new List<string>();
+    private static MaterialPreset _preset = new MaterialPreset();
+
+    private static Color ToColor(float[] c, Color fallback)
+    {
+        if (c == null || c.Length < 3) return fallback;
+        return new Color(c[0], c[1], c[2], c.Length > 3 ? c[3] : 1f);
+    }
 
     private static string Argument(string name, string fallback = "")
     {
@@ -65,6 +88,10 @@ public static class OutfitCheck
 
     private static int IntArgument(string name, int fallback) =>
         int.TryParse(Argument(name), out var parsed) && parsed > 0 ? parsed : fallback;
+
+    private static float FloatArgument(string name, float fallback) =>
+        float.TryParse(Argument(name), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : fallback;
 
     private static string[] List(string name) =>
         Argument(name).Split(',').Where(value => value.Length > 0).ToArray();
@@ -81,6 +108,34 @@ public static class OutfitCheck
         return map;
     }
 
+    private static Transform FindTransform(Transform root, string pathOrName)
+    {
+        if (string.IsNullOrEmpty(pathOrName)) return null;
+        var direct = root.Find(pathOrName);
+        if (direct != null) return direct;
+        var matches = root.GetComponentsInChildren<Transform>(true).Where(t => t.name == pathOrName).ToArray();
+        if (matches.Length == 1) return matches[0];
+        if (matches.Length > 1)
+            Problem("ambiguous transform name '" + pathOrName + "' (" + matches.Length + " matches); pass full relative path");
+        return null;
+    }
+
+    private static void LoadMaterialPreset()
+    {
+        _preset = new MaterialPreset();
+        var presetPath = Argument("materialPreset");
+        if (string.IsNullOrEmpty(presetPath) || !File.Exists(presetPath)) return;
+        try
+        {
+            JsonUtility.FromJsonOverwrite(File.ReadAllText(presetPath), _preset);
+            Report("PRESET loaded " + presetPath);
+        }
+        catch (Exception ex)
+        {
+            Problem("failed to parse -materialPreset " + presetPath + ": " + ex.Message);
+        }
+    }
+
     private static void Report(string text) => Debug.Log("OUTFIT " + text);
 
     private static void Problem(string text)
@@ -92,24 +147,39 @@ public static class OutfitCheck
     public static void Run()
     {
         Problems.Clear();
+        LoadMaterialPreset();
         var play = Argument("play") == "1";
+        var keepAnimator = Argument("keepAnimator") == "1";
+        var targetPlatform = Argument("target", "PC").ToUpperInvariant();
         if (play && Environment.GetCommandLineArgs().Contains("-quit"))
             throw new ArgumentException("Remove -quit so Play Mode can finish");
         var outDir = Argument("outDir");
         Directory.CreateDirectory(outDir);
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-        var avatar = Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(Argument("avatar")));
+        var avatarAsset = AssetDatabase.LoadAssetAtPath<GameObject>(Argument("avatar"));
+        if (avatarAsset == null) throw new Exception("Avatar prefab not found: " + Argument("avatar"));
+        var avatar = Object.Instantiate(avatarAsset);
         avatar.name = "Avatar";
         avatar.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
-        var body = avatar.transform.Find(Argument("body")).GetComponent<SkinnedMeshRenderer>();
-        foreach (var name in List("disable")) avatar.transform.Find(name).gameObject.SetActive(false);
+
+        var bodyTf = FindTransform(avatar.transform, Argument("body"));
+        if (bodyTf == null) throw new Exception("Body transform not found: " + Argument("body"));
+        var body = bodyTf.GetComponent<SkinnedMeshRenderer>();
+        if (body == null) throw new Exception("Body transform has no SkinnedMeshRenderer: " + Argument("body"));
+
+        foreach (var name in List("disable"))
+        {
+            var tf = FindTransform(avatar.transform, name);
+            if (tf != null) tf.gameObject.SetActive(false);
+            else Report("NOTE -disable target not found: " + name);
+        }
         foreach (var name in List("hide")) SetKey(body, name, 100);
 
         var outfitPath = Argument("outfit");
         var prefab = outfitPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase);
         var outfit = prefab
             ? (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(outfitPath), avatar.transform)
-            : Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"), TextureMap());
+            : Dress(avatar, outfitPath, new Color(0.25f, 0.42f, 0.72f), Argument("texture"), TextureMap(), targetPlatform);
         var cloths = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true);
         if (cloths.Length == 0) throw new Exception("Outfit contains no SkinnedMeshRenderer: " + outfitPath);
         if (!prefab)
@@ -117,12 +187,11 @@ public static class OutfitCheck
             Synchronize(cloths, body, List("keys"), Argument("keyPrefix"));
             PrefabUtility.SaveAsPrefabAsset(outfit, Path.ChangeExtension(outfitPath, ".prefab"));
         }
-        foreach (var path in List("extra")) Dress(avatar, path, new Color(0.12f, 0.12f, 0.14f));
+        foreach (var path in List("extra")) Dress(avatar, path, new Color(0.12f, 0.12f, 0.14f), "", null, targetPlatform);
         var ownBones = CompareBones(outfit, cloths);
 
         var clothNames = cloths.Select(c => c.name).ToArray();
         var clothSet = new HashSet<string>(clothNames);
-        // The build step refuses prefab instances; a clone has none.
         var source = avatar;
         avatar = Object.Instantiate(source);
         source.SetActive(false);
@@ -131,14 +200,21 @@ public static class OutfitCheck
             .Where(r => clothSet.Contains(r.name)).ToArray();
         if (built.Length != clothNames.Length)
             Problem("built SkinnedMeshRenderer count mismatch: expected " + clothNames.Length + " got " + built.Length);
-        body = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(r => r.name == Argument("body"));
-        CheckBuilt(avatar, built, body);
-        CheckOwnBones(avatar, built, ownBones, play);
+        var builtBodyTf = FindTransform(avatar.transform, Argument("body"));
+        body = builtBodyTf != null
+            ? builtBodyTf.GetComponent<SkinnedMeshRenderer>()
+            : avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).First(r => r.name == Argument("body"));
+
+        CheckBuilt(avatar, built, body, targetPlatform);
+        CheckAnimatorAndParameters(avatar, built, body);
+        CheckConstraints(avatar, targetPlatform);
+        CheckOwnBones(avatar, built, ownBones, play, targetPlatform);
         Render(avatar, built, body, outDir);
         if (!play || Problems.Count != 0) { Finish(); return; }
 
         Object.DestroyImmediate(source);
-        avatar.GetComponent<Animator>().enabled = false;
+        var anim = avatar.GetComponent<Animator>();
+        if (anim != null && !keepAnimator) anim.enabled = false;
         var scenePath = AssetDatabase.GenerateUniqueAssetPath("Assets/OutfitCheck.unity");
         if (!EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), scenePath))
             throw new IOException("Failed to save " + scenePath);
@@ -175,20 +251,40 @@ public static class OutfitCheck
         }
     }
 
-    private static Material CreateOutfitMaterial(string assetPath, Color color, string texture)
+    private static Shader ResolveShader(string targetPlatform, bool withOutline)
     {
-        var material = new Material(Shader.Find("lilToon")) { color = color };
-        // An open garment shows its inside through the collar and sleeves.
-        material.SetInt("_Cull", BothSides);
-        // Flat colour hides dents and shape changes.
-        material.SetFloat("_UseShadow", 1);
-        if (!string.IsNullOrEmpty(texture)) ApplyCelStyle(material, texture);
+        var requested = Argument("shader");
+        if (!string.IsNullOrEmpty(requested))
+        {
+            var explicitShader = Shader.Find(requested);
+            if (explicitShader != null) return explicitShader;
+            Report("NOTE requested shader not found: " + requested + "; falling back");
+        }
+        if (targetPlatform == "MOBILE")
+        {
+            return Shader.Find("VRChat/Mobile/Toon Lit")
+                   ?? Shader.Find("VRChat/Mobile/Standard Lite")
+                   ?? Shader.Find("Standard");
+        }
+        var lil = Shader.Find(withOutline ? "Hidden/lilToonOutline" : "lilToon") ?? Shader.Find("lilToon");
+        return lil ?? Shader.Find("Standard");
+    }
+
+    private static Material CreateOutfitMaterial(string assetPath, Color color, string texture, string targetPlatform)
+    {
+        var shader = ResolveShader(targetPlatform, !string.IsNullOrEmpty(texture));
+        var material = new Material(shader) { color = color };
+        var isLil = shader.name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0;
+        var cullMode = Argument("cull", "back").Equals("off", StringComparison.OrdinalIgnoreCase) ? CullOff : CullBack;
+        if (material.HasProperty("_Cull")) material.SetInt("_Cull", cullMode);
+        if (isLil && material.HasProperty("_UseShadow")) material.SetFloat("_UseShadow", 1);
+        if (!string.IsNullOrEmpty(texture)) ApplyStyle(material, texture, isLil);
         AssetDatabase.CreateAsset(material, assetPath);
         return material;
     }
 
-    private static GameObject Dress(GameObject avatar, string path, Color color,
-                                    string texture = "", Dictionary<string, string> perPartTextures = null)
+    private static GameObject Dress(GameObject avatar, string path, Color color, string texture,
+                                    Dictionary<string, string> perPartTextures, string targetPlatform)
     {
         var importer = (ModelImporter)AssetImporter.GetAtPath(path);
         var bsNormals = ParseBlendShapeNormals();
@@ -196,7 +292,6 @@ public static class OutfitCheck
                          && !importer.importAnimation && importer.importBlendShapeNormals == bsNormals;
         importer.isReadable = true;
         importer.importCameras = importer.importLights = importer.importAnimation = false;
-        // BlendShape Normals = None avoids creased lighting seams on anime toon outfits during body morphs.
         importer.importBlendShapeNormals = bsNormals;
         if (!configured) importer.SaveAndReimport();
         var outfit = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(path));
@@ -207,7 +302,7 @@ public static class OutfitCheck
         {
             var dir = Path.GetDirectoryName(path);
             var fallback = !string.IsNullOrEmpty(texture)
-                ? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture)
+                ? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture, targetPlatform)
                 : null;
             foreach (var renderer in renderers)
             {
@@ -215,11 +310,11 @@ public static class OutfitCheck
                 if (perPartTextures.TryGetValue(renderer.name, out var partTex))
                 {
                     var matPath = Path.Combine(dir ?? "Assets", renderer.name + ".mat").Replace("\\", "/");
-                    mat = CreateOutfitMaterial(matPath, color, partTex);
+                    mat = CreateOutfitMaterial(matPath, color, partTex, targetPlatform);
                 }
                 else
                 {
-                    fallback = fallback ?? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, "");
+                    fallback = fallback ?? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, "", targetPlatform);
                     mat = fallback;
                 }
                 renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => mat).ToArray();
@@ -227,7 +322,7 @@ public static class OutfitCheck
         }
         else
         {
-            var material = CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture);
+            var material = CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture, targetPlatform);
             foreach (var renderer in renderers)
                 renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => material).ToArray();
         }
@@ -240,30 +335,31 @@ public static class OutfitCheck
         return outfit;
     }
 
-    private static void ApplyCelStyle(Material material, string path)
+    private static void ApplyStyle(Material material, string path, bool isLil)
     {
         var colorSize = IntArgument("colorSize", DefaultColorSize);
         var texture = LoadTexture(path, true, false, colorSize);
-        material.shader = Shader.Find("Hidden/lilToonOutline");
         material.color = Color.white;
-        material.SetTexture("_MainTex", texture);
-        material.SetColor("_ShadowColor", FirstShadow);
-        material.SetColor("_Shadow2ndColor", SecondShadow);
-        material.SetFloat("_ShadowStrength", 0.5f);
-        material.SetFloat("_ShadowBorder", 0.45f);
-        material.SetFloat("_ShadowBlur", 0.12f);
-        material.SetFloat("_Shadow2ndBorder", 0.15f);
-        material.SetFloat("_Shadow2ndBlur", 0.2f);
+        if (material.HasProperty("_MainTex")) material.SetTexture("_MainTex", texture);
+        if (!isLil) return;
+
+        material.SetColor("_ShadowColor", ToColor(_preset.shadowColor, Color.gray));
+        material.SetColor("_Shadow2ndColor", ToColor(_preset.shadow2ndColor, Color.gray));
+        material.SetFloat("_ShadowStrength", _preset.shadowStrength);
+        material.SetFloat("_ShadowBorder", _preset.shadowBorder);
+        material.SetFloat("_ShadowBlur", _preset.shadowBlur);
+        material.SetFloat("_Shadow2ndBorder", _preset.shadow2ndBorder);
+        material.SetFloat("_Shadow2ndBlur", _preset.shadow2ndBlur);
         material.SetFloat("_UseRim", 1);
-        material.SetColor("_RimColor", RimLight);
+        material.SetColor("_RimColor", ToColor(_preset.rimColor, new Color(0.85f, 0.85f, 0.9f, 0.25f)));
         material.SetFloat("_RimBorder", 0.45f);
-        material.SetFloat("_RimBlur", 0.2f);
+        material.SetFloat("_RimBlur", 0.25f);
         material.SetFloat("_RimFresnelPower", 4);
         material.SetFloat("_RimShadowMask", 0.5f);
-        material.SetTexture("_OutlineTex", texture);
-        material.SetColor("_OutlineColor", OutlineTint);
-        material.SetFloat("_OutlineWidth", 0.06f);
-        material.SetFloat("_OutlineFixWidth", 0.3f);
+        if (material.HasProperty("_OutlineTex")) material.SetTexture("_OutlineTex", texture);
+        if (material.HasProperty("_OutlineColor")) material.SetColor("_OutlineColor", ToColor(_preset.outlineColor, Color.gray));
+        if (material.HasProperty("_OutlineWidth")) material.SetFloat("_OutlineWidth", _preset.outlineWidth);
+        if (material.HasProperty("_OutlineFixWidth")) material.SetFloat("_OutlineFixWidth", 0.3f);
         if (path.EndsWith(ColorSuffix)) ApplyMaps(material, path.Substring(0, path.Length - ColorSuffix.Length));
     }
 
@@ -274,10 +370,8 @@ public static class OutfitCheck
         importer.textureType = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
         importer.sRGBTexture = isColor;
         importer.maxTextureSize = maxSize;
-        // VRChat rejects avatars whose mipmapped textures do not stream.
         importer.mipmapEnabled = importer.streamingMipmaps = true;
         importer.textureCompression = TextureImporterCompression.CompressedHQ;
-        // Large textures compress slowly; this skips files whose content and settings are unchanged.
         AssetDatabase.WriteImportSettingsIfDirty(path);
         AssetDatabase.ImportAsset(path);
         return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
@@ -294,14 +388,13 @@ public static class OutfitCheck
             material.SetFloat("_UseBumpMap", 1);
             material.SetTexture("_BumpMap", normal);
         }
-        // Only apply knit bumps when X_Knit.png was explicitly generated for knit/jersey fabric.
         var knit = LoadTexture(stem + "_Knit.png", false, true, KnitTextureSize);
         if (knit != null)
         {
             material.SetFloat("_UseBump2ndMap", 1);
             material.SetTexture("_Bump2ndMap", knit);
-            material.SetTextureScale("_Bump2ndMap", Vector2.one * KnitTiling);
-            material.SetFloat("_Bump2ndScale", KnitStrength);
+            material.SetTextureScale("_Bump2ndMap", Vector2.one * _preset.knitTiling);
+            material.SetFloat("_Bump2ndScale", _preset.knitStrength);
         }
         var shadow = LoadTexture(stem + "_ShadowColor.png", true, false, colorSize);
         if (shadow != null)
@@ -309,34 +402,34 @@ public static class OutfitCheck
             material.SetTexture("_ShadowColorTex", shadow);
             material.SetTexture("_Shadow2ndColorTex", shadow);
             material.SetColor("_ShadowColor", Color.white);
-            material.SetColor("_Shadow2ndColor", DeepShadowOverMap);
-            material.SetColor("_ShadowBorderColor", ShadowEdge);
+            material.SetColor("_Shadow2ndColor", ToColor(_preset.shadow2ndColor, Color.gray));
+            material.SetColor("_ShadowBorderColor", ToColor(_preset.shadowBorderColor, Color.gray));
             material.SetFloat("_ShadowBorderRange", 0.05f);
-            material.SetFloat("_ShadowStrength", 0.9f);
-            material.SetColor("_RimColor", WarmRim);
-            // A crisp rim draws hard lines along folds in the normal map.
+            material.SetFloat("_ShadowStrength", 0.85f);
             material.SetFloat("_RimBlur", 0.55f);
             material.SetFloat("_RimNormalStrength", 0.4f);
         }
         var occlusion = LoadTexture(stem + "_AO.png", false, false, mapSize);
         if (occlusion != null) material.SetTexture("_ShadowBorderMask", occlusion);
         var outlineMask = LoadTexture(stem + "_OutlineWidthMask.png", false, false, mapSize);
-        if (outlineMask != null) material.SetTexture("_OutlineWidthMask", outlineMask);
+        if (outlineMask != null && material.HasProperty("_OutlineWidthMask"))
+            material.SetTexture("_OutlineWidthMask", outlineMask);
 
-        var foil = LoadTexture(stem + "_Foil.png", false, false, mapSize);
-        var metal = LoadTexture(stem + "_FoilMatCap.png", true, false, mapSize);
-        if (foil == null || metal == null) return;
+        // Support generalized _MatCapMask + _MatCap as well as legacy _Foil + _FoilMatCap.
+        var maskTex = LoadTexture(stem + "_MatCapMask.png", false, false, mapSize)
+                      ?? LoadTexture(stem + "_Foil.png", false, false, mapSize);
+        var capTex = LoadTexture(stem + "_MatCap.png", true, false, mapSize)
+                     ?? LoadTexture(stem + "_FoilMatCap.png", true, false, mapSize);
+        if (maskTex == null || capTex == null) return;
         material.SetFloat("_UseMatCap", 1);
-        material.SetTexture("_MatCapTex", metal);
-        material.SetTexture("_MatCapBlendMask", foil);
-        // Normal blending replaces the printed gold; adding would wash it out to white.
+        material.SetTexture("_MatCapTex", capTex);
+        material.SetTexture("_MatCapBlendMask", maskTex);
         material.SetFloat("_MatCapBlendMode", 0);
-        material.SetFloat("_MatCapBlend", 0.9f);
+        material.SetFloat("_MatCapBlend", _preset.matCapBlend);
         material.SetFloat("_MatCapMainStrength", 0.12f);
         material.SetFloat("_MatCapShadowMask", 0.25f);
     }
 
-    // Modular Avatar's editor assembly is not auto-referenced, so scripts in Assets/Editor cannot name it.
     private static System.Reflection.MethodInfo SetupOutfitMethod() =>
         Type.GetType("nadena.dev.modular_avatar.core.editor.SetupOutfit, nadena.dev.modular-avatar.core.editor", true)
             .GetMethod("SetupOutfitUI");
@@ -426,14 +519,158 @@ public static class OutfitCheck
         return own;
     }
 
-    // Merge Armature can append a GUID to the root of a retained subtree.
     private static string BoneName(Transform bone)
     {
         var i = bone.name.LastIndexOf('$');
         return i >= 0 && Guid.TryParse(bone.name.Substring(i + 1), out _) ? bone.name.Substring(0, i) : bone.name;
     }
 
-    private static void CheckOwnBones(GameObject avatar, SkinnedMeshRenderer[] cloths, Dictionary<string, bool> own, bool play)
+    private static void CheckAnimatorAndParameters(GameObject avatar, SkinnedMeshRenderer[] cloths, SkinnedMeshRenderer body)
+    {
+        var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
+        if (descriptor == null)
+        {
+            Report("NOTE no VRCAvatarDescriptor; skipping Animator/EX Parameter audit");
+            return;
+        }
+        // 1. Audit EX Parameters bit budget (VRChat limit: 256 synced bits).
+        if (descriptor.expressionParameters != null && descriptor.expressionParameters.parameters != null)
+        {
+            int bits = 0;
+            var names = new HashSet<string>();
+            foreach (var p in descriptor.expressionParameters.parameters)
+            {
+                if (string.IsNullOrEmpty(p.name)) continue;
+                if (!names.Add(p.name)) Problem("duplicate EX parameter name: " + p.name);
+                if (!p.networkSynced) continue;
+                bits += p.valueType == VRCExpressionParameters.ValueType.Bool ? 1 : 8;
+            }
+            Report("EX_PARAMS count " + names.Count + " synced_bits " + bits + "/" + MaxExParameterBits);
+            if (bits > MaxExParameterBits) Problem("EX parameter bit budget exceeded: " + bits + " > " + MaxExParameterBits);
+        }
+
+        // 2. Audit Write Defaults consistency and multi-layer property conflicts across playable layers.
+        var bodyPath = AnimationUtility.CalculateTransformPath(body.transform, avatar.transform);
+        var clothPaths = new HashSet<string>(cloths.Select(c => AnimationUtility.CalculateTransformPath(c.transform, avatar.transform)));
+
+        foreach (var layerDef in descriptor.baseAnimationLayers)
+        {
+            var ctrl = layerDef.animatorController as AnimatorController;
+            if (ctrl == null) continue;
+            int wdOn = 0, wdOff = 0;
+            var propWriters = new Dictionary<string, HashSet<string>>();
+            foreach (var layer in ctrl.layers)
+            {
+                var clips = new HashSet<AnimationClip>();
+                void WalkStateMachine(AnimatorStateMachine sm)
+                {
+                    if (sm == null) return;
+                    foreach (var child in sm.states)
+                    {
+                        if (child.state.writeDefaultValues) wdOn++;
+                        else wdOff++;
+                        CollectClips(child.state.motion, clips);
+                    }
+                    foreach (var sub in sm.stateMachines) WalkStateMachine(sub.stateMachine);
+                }
+                WalkStateMachine(layer.stateMachine);
+                foreach (var clip in clips)
+                {
+                    foreach (var b in AnimationUtility.GetCurveBindings(clip))
+                    {
+                        var relevant = b.path == bodyPath || clothPaths.Contains(b.path);
+                        if (!relevant) continue;
+                        var key = b.path + ":" + b.propertyName;
+                        if (!propWriters.TryGetValue(key, out var writers))
+                            propWriters[key] = writers = new HashSet<string>();
+                        writers.Add(layer.name);
+                    }
+                }
+            }
+            Report("ANIMATOR " + layerDef.type + " wd_on=" + wdOn + " wd_off=" + wdOff);
+            if (wdOn > 0 && wdOff > 0)
+                Report("NOTE mixed Write Defaults in " + layerDef.type + " (" + wdOn + " ON / " + wdOff + " OFF); verify no BlendShape lockup");
+            foreach (var kv in propWriters.Where(kv => kv.Value.Count > 1))
+                Report("NOTE multi-layer animation conflict on " + kv.Key + " across layers [" + string.Join(", ", kv.Value) + "]");
+        }
+    }
+
+    private static void CollectClips(Motion motion, HashSet<AnimationClip> target)
+    {
+        if (motion is AnimationClip clip) { target.Add(clip); return; }
+        if (motion is BlendTree tree)
+            foreach (var child in tree.children) CollectClips(child.motion, target);
+    }
+
+    private static void CheckConstraints(GameObject avatar, string targetPlatform)
+    {
+        var unityConstraints = avatar.GetComponentsInChildren<Behaviour>(true).OfType<IConstraint>().ToArray();
+        if (targetPlatform == "MOBILE" && unityConstraints.Length > 0)
+            Problem("Unity standard Constraints (" + unityConstraints.Length + ") are stripped on Mobile; use VRCConstraint");
+
+        // Build transform dependency graph from parenting + Unity IConstraint + VRCConstraint sources.
+        var deps = new Dictionary<Transform, HashSet<Transform>>();
+        void AddDep(Transform child, Transform source)
+        {
+            if (child == null || source == null || child == source) return;
+            if (!deps.TryGetValue(child, out var set)) deps[child] = set = new HashSet<Transform>();
+            set.Add(source);
+        }
+
+        foreach (var tf in avatar.GetComponentsInChildren<Transform>(true))
+            if (tf.parent != null && tf != avatar.transform) AddDep(tf, tf.parent);
+
+        int vrcConstraintCount = 0;
+        foreach (var c in unityConstraints)
+        {
+            var comp = c as Component;
+            if (comp == null) continue;
+            var sources = new List<ConstraintSource>();
+            c.GetSources(sources);
+            foreach (var s in sources)
+            {
+                if (s.sourceTransform == null) Problem("null Unity Constraint source on " + comp.name);
+                else if (!s.sourceTransform.IsChildOf(avatar.transform)) Problem("external Unity Constraint source on " + comp.name);
+                else AddDep(comp.transform, s.sourceTransform);
+            }
+        }
+        foreach (var comp in avatar.GetComponentsInChildren<VRCConstraintBase>(true))
+        {
+            vrcConstraintCount++;
+            foreach (var s in comp.Sources)
+            {
+                if (s.SourceTransform == null) Problem("null VRCConstraint source on " + comp.name);
+                else if (!s.SourceTransform.IsChildOf(avatar.transform)) Problem("external VRCConstraint source on " + comp.name);
+                else AddDep(comp.transform, s.SourceTransform);
+            }
+        }
+
+        var state = new Dictionary<Transform, int>();
+        int cycles = 0;
+        bool Dfs(Transform node)
+        {
+            state[node] = 1;
+            if (deps.TryGetValue(node, out var nexts))
+            {
+                foreach (var n in nexts)
+                {
+                    var st = state.TryGetValue(n, out var v) ? v : 0;
+                    if (st == 1) { cycles++; return true; }
+                    if (st == 0 && Dfs(n)) return true;
+                }
+            }
+            state[node] = 2;
+            return false;
+        }
+        foreach (var node in deps.Keys)
+            if (!state.ContainsKey(node)) Dfs(node);
+
+        Report("CONSTRAINTS unity=" + unityConstraints.Length + " vrc=" + vrcConstraintCount + " cycles=" + cycles);
+        if (cycles > 0) Problem("constraint/parent dependency cycle detected (" + cycles + ")");
+    }
+
+    private static void CheckOwnBones(GameObject avatar, SkinnedMeshRenderer[] cloths, Dictionary<string, bool> own,
+                                      bool play, string targetPlatform)
     {
         var built = avatar.GetComponentsInChildren<Transform>(true).ToLookup(BoneName);
         var weighted = WeightedBones(cloths);
@@ -460,15 +697,29 @@ public static class OutfitCheck
                 Problem("missing, inactive or external collider at " + expected.Key);
             Report("PHYSBONE " + expected.Key + " endpoint " + pb.endpointPosition + " colliders " + pb.colliders.Count);
         }
+
+        // Report avatar-wide PhysBone component & affected-transform totals against VRChat limits.
+        var activePb = physics.Where(p => p.isActiveAndEnabled).ToArray();
+        var affected = activePb.Sum(p =>
+        {
+            var r = p.rootTransform != null ? p.rootTransform : p.transform;
+            return r.GetComponentsInChildren<Transform>(true).Length;
+        });
+        var pbLimit = targetPlatform == "MOBILE" ? 8 : 32;
+        Report("PHYSBONE_TOTALS components=" + activePb.Length + "/" + pbLimit + " affected_transforms=" + affected);
+        if (activePb.Length > pbLimit)
+            Problem("PhysBone component count exceeds " + targetPlatform + " Poor limit: " + activePb.Length + " > " + pbLimit);
         Report("BUILT garment-only transforms " + own.Count);
     }
 
-    private static void CheckBuilt(GameObject avatar, SkinnedMeshRenderer[] cloths, SkinnedMeshRenderer body)
+    private static void CheckBuilt(GameObject avatar, SkinnedMeshRenderer[] cloths, SkinnedMeshRenderer body, string targetPlatform)
     {
         var bodyBones = new HashSet<Transform>(body.bones.Where(bone => bone != null));
         var descriptor = avatar.GetComponent<VRCAvatarDescriptor>();
-        var clips = descriptor.baseAnimationLayers.Select(layer => layer.animatorController as AnimatorController)
-            .Where(controller => controller != null).SelectMany(controller => controller.animationClips).Distinct().ToArray();
+        var clips = descriptor != null
+            ? descriptor.baseAnimationLayers.Select(layer => layer.animatorController as AnimatorController)
+                .Where(controller => controller != null).SelectMany(controller => controller.animationClips).Distinct().ToArray()
+            : Array.Empty<AnimationClip>();
         var totalTriangles = 0;
         var uniqueMaterials = new HashSet<Material>();
         var anchors = new HashSet<Transform>();
@@ -479,7 +730,12 @@ public static class OutfitCheck
             var tris = cloth.sharedMesh.triangles.Length / 3;
             totalTriangles += tris;
             foreach (var mat in cloth.sharedMaterials)
-                if (mat != null) uniqueMaterials.Add(mat);
+                if (mat != null)
+                {
+                    uniqueMaterials.Add(mat);
+                    if (targetPlatform == "MOBILE" && mat.shader != null && !mat.shader.name.StartsWith("VRChat/Mobile/"))
+                        Problem("non-Mobile shader on " + cloth.name + ": " + mat.shader.name);
+                }
             anchors.Add(cloth.probeAnchor);
             var path = AnimationUtility.CalculateTransformPath(cloth.transform, avatar.transform);
             var animated = clips.SelectMany(clip => AnimationUtility.GetCurveBindings(clip))
@@ -506,7 +762,6 @@ public static class OutfitCheck
 
     private const string PlayKey = "OutfitCheck.PlayCloths";
 
-    // Register on each script load so projects with or without Domain Reload use the same callback.
     [InitializeOnLoadMethod]
     private static void RegisterPlayCheck() => EditorApplication.playModeStateChanged += state =>
     {
@@ -516,7 +771,9 @@ public static class OutfitCheck
         try
         {
             var names = new HashSet<string>(raw.Split(',').Where(v => v.Length > 0));
-            var avatar = Object.FindObjectsOfType<VRCAvatarDescriptor>().Single(d => d.isActiveAndEnabled).gameObject;
+            var descriptor = Object.FindObjectsOfType<VRCAvatarDescriptor>().SingleOrDefault(d => d.isActiveAndEnabled);
+            var avatar = descriptor != null ? descriptor.gameObject : GameObject.Find("Avatar");
+            if (avatar == null) throw new Exception("Avatar root not found in Play Mode");
             var cloths = avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(r => names.Contains(r.name)).ToArray();
             if (cloths.Length == 0) throw new Exception("No built outfit SkinnedMeshRenderers found in Play Mode");
             Time.captureFramerate = 60;
@@ -531,8 +788,10 @@ public static class OutfitCheck
                                string outDir, bool play = false)
     {
         var animator = avatar.GetComponent<Animator>();
-        var bones = Enum.GetValues(typeof(HumanBodyBones)).Cast<HumanBodyBones>().Where(b => b != HumanBodyBones.LastBone)
-            .Select(b => (b, t: animator.GetBoneTransform(b))).Where(p => p.t != null).ToDictionary(p => p.b, p => p.t);
+        var bones = animator != null && animator.isHuman
+            ? Enum.GetValues(typeof(HumanBodyBones)).Cast<HumanBodyBones>().Where(b => b != HumanBodyBones.LastBone)
+                .Select(b => (b, t: animator.GetBoneTransform(b))).Where(p => p.t != null).ToDictionary(p => p.b, p => p.t)
+            : new Dictionary<HumanBodyBones, Transform>();
         var rest = bones.ToDictionary(p => p.Key, p => p.Value.localRotation);
         foreach (var renderer in avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true))
         {
@@ -544,16 +803,28 @@ public static class OutfitCheck
         light.transform.rotation = Quaternion.Euler(35, 160, 0);
         RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
         RenderSettings.ambientLight = Color.gray;
+
+        // Compute dynamic framing from garment bounds so tall, chibi, skirt, or shoe outfits never clip out of frame.
+        var bounds = CombinedBounds(cloths);
+        var center = bounds.center;
+        var span = Mathf.Max(bounds.size.x, bounds.size.y, bounds.size.z, 0.25f);
+        var fullView = FloatArgument("fullView", 0f);
+        if (fullView <= 0f) fullView = span * 0.72f;
+        var closeView = FloatArgument("closeView", 0f);
+        if (closeView <= 0f) closeView = Mathf.Max(span * 0.30f, 0.14f);
+        var closeLift = bounds.size.y * 0.16f;
+
         var camera = new GameObject("Camera").AddComponent<Camera>();
         camera.enabled = false;
         camera.orthographic = true;
-        camera.orthographicSize = FullView;
+        camera.orthographicSize = fullView;
         camera.nearClipPlane = 0.01f;
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color(0.8f, 0.8f, 0.8f);
-        var center = CombinedBounds(cloths).center;
 
-        // (bone, world axis, degrees); the avatar stands in T-pose facing +Z, its left arm along -X.
+        var aPoseDeg = Argument("restPose", "T").Equals("A", StringComparison.OrdinalIgnoreCase)
+            ? FloatArgument("aPoseAngle", 35f) : 0f;
+
         float amount = 1;
         void Turn(HumanBodyBones bone, Vector3 axis, float degrees)
         {
@@ -566,8 +837,9 @@ public static class OutfitCheck
         }
         void Arms(Vector3 axis, float shoulder, float arm)
         {
+            var adjArm = axis == Vector3.forward ? arm - aPoseDeg : arm;
             Pair(HumanBodyBones.LeftShoulder, HumanBodyBones.RightShoulder, axis, shoulder, -1);
-            Pair(HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm, axis, arm, -1);
+            Pair(HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm, axis, adjArm, -1);
         }
         var poses = new Dictionary<string, Action>
         {
@@ -634,13 +906,22 @@ public static class OutfitCheck
             };
             poses["spin"] = () => Arms(Vector3.forward, 5, 45);
             var sequence = poses.ToArray();
-            var height = bones[HumanBodyBones.Head].position.y;
-            center = Vector3.up * height * 0.70f;
-            camera.orthographicSize = height * 0.82f;
+            if (bones.TryGetValue(HumanBodyBones.Head, out var headBone))
+            {
+                var height = headBone.position.y;
+                center = new Vector3(bounds.center.x, Mathf.Lerp(bounds.center.y, height * 0.55f, 0.5f), bounds.center.z);
+                camera.orthographicSize = Mathf.Max(fullView, height * 0.65f);
+            }
+            var pbBones = avatar.GetComponentsInChildren<VRCPhysBone>(true)
+                .Where(p => p.isActiveAndEnabled)
+                .SelectMany(p => (p.rootTransform != null ? p.rootTransform : p.transform).GetComponentsInChildren<Transform>(true))
+                .Distinct().ToArray();
+            var prevRot = new Dictionary<Transform, Quaternion>();
+            float maxTailDelta = 0f;
+
             int index = 0, frame = 0, last = -1;
             const int settleFrames = 110;
-            // This optional toolbar extension dereferences a missing window in batch mode,
-            // aborting the entire update list before the capture callback can run.
+            // Guard against third-party editor toolbar callbacks that dereference missing windows in batch mode.
             if (Application.isBatchMode && EditorApplication.update != null)
                 foreach (var callback in EditorApplication.update.GetInvocationList())
                     if (callback.Method.DeclaringType?.FullName == "jp.lilxyzw.editortoolbox.ToolbarExtension"
@@ -657,8 +938,26 @@ public static class OutfitCheck
                 try
                 {
                     var pose = sequence[index];
+                    // Track angular velocity over the last 20 frames (excluding continuous spin) to detect PhysBone jitter.
+                    if (pose.Key != "spin" && frame >= settleFrames - 20 && frame < settleFrames)
+                    {
+                        foreach (var b in pbBones)
+                        {
+                            if (prevRot.TryGetValue(b, out var oldR))
+                                maxTailDelta = Mathf.Max(maxTailDelta, Quaternion.Angle(oldR, b.localRotation));
+                            prevRot[b] = b.localRotation;
+                        }
+                    }
                     if (frame == settleFrames)
                     {
+                        if (pose.Key != "spin" && pbBones.Length > 0)
+                        {
+                            Report("PLAY_SETTLE " + pose.Key + " max_tail_deg_per_frame=" + maxTailDelta.ToString("F2"));
+                            if (maxTailDelta > OscillationDegThreshold)
+                                Report("NOTE possible PhysBone oscillation/jitter in " + pose.Key + " (" + maxTailDelta.ToString("F2") + " deg/frame)");
+                        }
+                        prevRot.Clear();
+                        maxTailDelta = 0f;
                         Shoot(pose.Key + "_front", 25);
                         Shoot(pose.Key + "_back", 180);
                         Shoot(pose.Key + "_side", 90);
@@ -696,13 +995,13 @@ public static class OutfitCheck
         foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
         poses["arms_down"]();
         Shoot("arms_down_side", 90);
-        camera.orthographicSize = CloseView;
-        center += Vector3.up * CloseLift;
+        camera.orthographicSize = closeView;
+        center += Vector3.up * closeLift;
         Shoot("close_front", 15);
         Shoot("close_quarter", -40);
         Shoot("close_back", 180);
-        center -= Vector3.up * CloseLift;
-        camera.orthographicSize = FullView;
+        center -= Vector3.up * closeLift;
+        camera.orthographicSize = fullView;
 
         var prefix = Argument("keyPrefix");
         foreach (var key in List("keys"))
@@ -724,7 +1023,6 @@ public static class OutfitCheck
             foreach (var item in saved) item.cloth.SetBlendShapeWeight(item.index, item.rest);
         }
 
-        // Verify per-part Active ON/OFF visibility without menu toggles.
         var hideList = List("hideParts");
         if (Argument("toggleCheck") == "1" || hideList.Length > 0)
         {
@@ -743,7 +1041,6 @@ public static class OutfitCheck
             }
         }
 
-        // The saved scene must start in the original pose to avoid applying angles twice.
         foreach (var bone in rest) bones[bone.Key].localRotation = bone.Value;
         Object.DestroyImmediate(camera.gameObject);
         Object.DestroyImmediate(light.gameObject);

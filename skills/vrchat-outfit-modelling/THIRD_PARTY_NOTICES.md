@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This skill bundles files derived from third-party open-source projects.
+This skill embeds and adapts content derived from third-party open-source projects under the MIT License.
 
 ## YabusameR/vrchat-skills
 
@@ -8,14 +8,14 @@ This skill bundles files derived from third-party open-source projects.
 - Source version: v1.2.0 (commit `03a55af015fe7b8f3af564c2f94b4bed0382dfb8`)
 - License: MIT License
 
-### Bundled files
+### Embedded & adapted files
 
 | File in this skill | Upstream path | Notes |
 |---|---|---|
-| `references/blender-mcp-workflow-safety.md` | `plugins/blender-mcp-workflow-safety/skills/blender-mcp-workflow-safety/SKILL.md` | Converted from skill frontmatter to bundled reference and updated internal links |
-| `references/vrchat-avatar-blender-guide.md` | `plugins/vrchat-avatar-blender-guide/skills/vrchat-avatar-blender-guide/SKILL.md` | Converted from skill frontmatter to bundled reference, updated links, added CLI usage |
-| `references/limits.md` | `plugins/vrchat-avatar-blender-guide/skills/vrchat-avatar-blender-guide/references/limits.md` | Added origin note |
-| `scripts/inspect_avatar.py` | `plugins/vrchat-avatar-blender-guide/skills/vrchat-avatar-blender-guide/scripts/inspect_avatar.py` | Added Blender CLI entry point while preserving MCP API |
+| `references/blender-mcp-workflow-safety.md` | `plugins/blender-mcp-workflow-safety/skills/blender-mcp-workflow-safety/SKILL.md` | Embedded and harmonized with stage checkpoints, CLI flags (`--disable-autoexec`, `--debug-depsgraph`), and pose/mode guards |
+| `references/target-profiles.md` | `plugins/vrchat-avatar-blender-guide/skills/vrchat-avatar-blender-guide/SKILL.md` | Embedded, harmonized to resolve avatar-body vs outfit/prop rule conflicts, and expanded with cross-platform target profiles |
+| `references/limits.md` | `plugins/vrchat-avatar-blender-guide/skills/vrchat-avatar-blender-guide/references/limits.md` | Embedded and expanded with VRAM estimation, PhysBone sub-limits, and EX Parameter bit budget |
+| `scripts/inspect_avatar.py` | `plugins/vrchat-avatar-blender-guide/skills/vrchat-avatar-blender-guide/scripts/inspect_avatar.py` | Extended with `--mode avatar|outfit|prop`, VRAM estimation, full non-manifold & cycle checks, `--json-out`, and `--strict` while preserving the MCP API |
 
 ### License text
 
@@ -42,3 +42,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## arjun988/blender-skills
+
+- Repository: https://github.com/arjun988
+- License: MIT License
+
+### Embedded & adapted files
+
+| File in this skill | Upstream basis | Notes |
+|---|---|---|
+| `references/uv-workflow.md` | `uv-workflow` (`SKILL.md`, `references/texel-density.md`, `references/trim-sheets.md`) | Adapted for VRChat/real-time 0–1 UVs, hard-edge UV seam splitting, `uv_reuse` `+1` bake offset, and shared-atlas verification via `check_mesh.py` |

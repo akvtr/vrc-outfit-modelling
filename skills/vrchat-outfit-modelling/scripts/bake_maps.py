@@ -1,14 +1,16 @@
 """Bake Tangent-Space Normal, AO, and Curvature maps from Stage 3-A high-poly to Stage 3-B low-poly.
 
-blender -b FILE.blend --factory-startup --python-exit-code 1 --python bake_maps.py -- \
-    --low Top,Jacket [--high Top_High,Jacket_High] --out-dir DIR --prefix Outfit \
-    [--body Body_base] [--size 2048] [--samples 32] [--extrusion 0.015] \
-    [--ray-distance 0.03] [--ao-distance 0.12] [--margin 16] [--maps normal,ao,curvature]
+blender -b FILE.blend --factory-startup --disable-autoexec --python-exit-code 1 --python bake_maps.py -- \
+    --low Top,Jacket [--high Top_High,Jacket_High] [--cage Top_Cage,Jacket_Cage] \
+    --out-dir DIR --prefix Outfit [--body Body_base] [--size 2048] [--samples 32] \
+    [--extrusion 0.015] [--ray-distance 0.03] [--ao-distance 0.12] [--margin 16] \
+    [--normal-orientation opengl|directx] [--device CPU|GPU] [--maps normal,ao,curvature]
 
-Nothing in the .blend is saved. Each (high, low) pair is baked in isolation onto an RGBA buffer
-and composited onto the shared UV atlas before dilation, so removable outer parts never cast
-drop shadows or bake rays onto inner parts that share the same texture. When --high is omitted,
-AO is self-baked from --low (with optional --body contact).
+Nothing in the .blend is saved. Ensures OBJECT mode before selection/baking.
+Each (high, low) pair is baked in isolation onto a clean buffer and composited onto the shared UV
+atlas before dilation, so removable outer parts never cast bake rays or drop shadows onto inner
+parts sharing the same texture. Default normal orientation is OpenGL (+Y, Unity/VRChat/Blender);
+use --normal-orientation directx (-Y) for Unreal/DirectX pipelines.
 """
 import argparse
 import os
@@ -17,11 +19,14 @@ import sys
 import bpy
 import numpy as np
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import configure_utf8_stdout, ensure_object_mode, parse_list_arg  # noqa: E402
+
 NORMAL_NEUTRAL = np.array([0.5, 0.5, 1.0], dtype=np.float32)
 
 
 def dilate_rgb(rgb, mask, iterations):
-    """Extend valid texels outward into unused atlas space without scipy."""
     out = rgb.copy()
     filled = mask.copy()
     for _ in range(iterations):
@@ -51,7 +56,6 @@ def dilate_rgb(rgb, mask, iterations):
 
 
 def save_png(path, rgb, is_non_color=True):
-    # Blender resolves relative image paths from drive root on Windows unless absolute.
     path = os.path.abspath(path)
     height, width = rgb.shape[:2]
     image = bpy.data.images.new(os.path.basename(path), width, height, alpha=False)
@@ -73,7 +77,6 @@ def read_image_rgba(image):
 
 
 def make_bake_target_material(name, image, ao_distance=None):
-    """Material holding the active Image Texture node Cycles bakes into (and optional AO shader)."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -96,7 +99,6 @@ def make_bake_target_material(name, image, ao_distance=None):
 
 
 def make_ao_source_material(name, ao_distance):
-    """Shader emitting local ambient occlusion so Cycles AO bake distance works across Blender 4.x/5.x."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -127,7 +129,7 @@ def restore_materials(obj, original):
 
 
 def uv_coverage_mask(obj, size):
-    """Exact bottom-up UV raster mask of obj so multi-part atlas compositing never overwrites other parts."""
+    """Exact bottom-up 0-1 UV raster mask; triangles offset to U+1 for reuse baking are cleanly ignored."""
     mesh = obj.data
     uv_layer = mesh.uv_layers.active
     if uv_layer is None:
@@ -153,10 +155,33 @@ def uv_coverage_mask(obj, size):
     return mask
 
 
-def bake_pass(pairs, body, size, samples, extrusion, ray_distance, ao_distance, mode):
-    scene = bpy.context.scene
+def configure_cycles_device(scene, device):
     scene.render.engine = "CYCLES"
+    if device == "GPU":
+        try:
+            prefs = bpy.context.preferences.addons["cycles"].preferences
+            for backend in ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"):
+                try:
+                    prefs.compute_device_type = backend
+                    prefs.get_devices()
+                    gpus = [d for d in prefs.devices if d.type != "CPU"]
+                    if gpus:
+                        for d in prefs.devices:
+                            d.use = d.type != "CPU"
+                        scene.cycles.device = "GPU"
+                        return "GPU"
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        print("NOTE GPU requested for Cycles bake but no active GPU backend was found; falling back to CPU")
     scene.cycles.device = "CPU"
+    return "CPU"
+
+
+def bake_pass(triples, body, size, samples, extrusion, ray_distance, ao_distance, mode, normal_orientation, device):
+    scene = bpy.context.scene
+    used_device = configure_cycles_device(scene, device)
     scene.cycles.samples = samples
     scene.cycles.use_denoising = False
     scene.cycles.max_bounces = 2
@@ -168,7 +193,7 @@ def bake_pass(pairs, body, size, samples, extrusion, ray_distance, ao_distance, 
     bake.max_ray_distance = ray_distance
     bake.normal_space = "TANGENT"
     bake.normal_r = "POS_X"
-    bake.normal_g = "POS_Y"
+    bake.normal_g = "NEG_Y" if normal_orientation == "directx" else "POS_Y"
     bake.normal_b = "POS_Z"
 
     neutral = NORMAL_NEUTRAL if mode == "normal" else np.array([1.0, 1.0, 1.0], dtype=np.float32)
@@ -183,7 +208,7 @@ def bake_pass(pairs, body, size, samples, extrusion, ray_distance, ao_distance, 
         body_orig_mats = set_materials(body, ao_source_mat)
 
     try:
-        for high, low in pairs:
+        for high, low, cage in triples:
             if mode == "normal" and high is None:
                 continue
             for obj in all_objects:
@@ -201,11 +226,12 @@ def bake_pass(pairs, body, size, samples, extrusion, ray_distance, ao_distance, 
 
             target_img = bpy.data.images.new(f"__bake_{mode}_{low.name}", size, size, alpha=True)
             target_img.colorspace_settings.name = "Non-Color"
-            # Clear to alpha=0 so only texels actually touched by this low-poly mesh are composited.
             target_img.pixels.foreach_set(np.zeros(size * size * 4, dtype=np.float32))
 
-            low_mat = make_bake_target_material(f"__bake_low_{low.name}", target_img,
-                                                ao_distance=ao_distance if (mode == "ao" and high is None) else None)
+            low_mat = make_bake_target_material(
+                f"__bake_low_{low.name}", target_img,
+                ao_distance=ao_distance if (mode == "ao" and high is None) else None,
+            )
             low_orig_mats = set_materials(low, low_mat)
             high_orig_mats = set_materials(high, ao_source_mat) if (mode == "ao" and high is not None) else None
 
@@ -216,11 +242,14 @@ def bake_pass(pairs, body, size, samples, extrusion, ray_distance, ao_distance, 
             bpy.context.view_layer.objects.active = low
 
             bake.use_selected_to_active = high is not None
+            bake.use_cage = cage is not None
+            bake.cage_object = cage
             bake_type = "NORMAL" if mode == "normal" else "EMIT"
             bpy.ops.object.bake(type=bake_type)
+            bake.use_cage = False
+            bake.cage_object = None
 
             rgba = read_image_rgba(target_img)
-            # Cycles writes alpha=1 across cleared background pixels, so composite strictly via low's UV mask.
             hit = uv_coverage_mask(low, size)
             atlas[hit] = rgba[hit, :3]
             covered |= hit
@@ -239,11 +268,10 @@ def bake_pass(pairs, body, size, samples, extrusion, ray_distance, ao_distance, 
             obj.hide_render = hr
             obj.hide_viewport = hv
 
-    return atlas, covered
+    return atlas, covered, used_device
 
 
 def box_blur(grid, radius):
-    """Fast separable box blur using numpy only."""
     if radius <= 0:
         return grid
     k = 2 * radius + 1
@@ -264,11 +292,10 @@ def box_blur(grid, radius):
     return out
 
 
-def curvature_from_normal(normal_rgb, covered):
-    """Approximate fold ridge/valley curvature from tangent-space normal divergence (0.5 = flat)."""
+def curvature_from_normal(normal_rgb, covered, normal_orientation):
     n = normal_rgb * 2.0 - 1.0
-    nx, ny = n[..., 0], n[..., 1]
-    # Divergence of tangent xy components: positive on convex ridges, negative in concave valleys.
+    nx = n[..., 0]
+    ny = -n[..., 1] if normal_orientation == "directx" else n[..., 1]
     curv = np.zeros(nx.shape, dtype=np.float32)
     for radius, weight in ((1, 0.5), (3, 0.5)):
         sx = box_blur(nx, radius)
@@ -282,10 +309,13 @@ def curvature_from_normal(normal_rgb, covered):
 
 
 def main():
+    configure_utf8_stdout()
+    ensure_object_mode()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--low", required=True, help="comma-separated Stage 3-B target mesh objects")
-    parser.add_argument("--high", default="", help="comma-separated Stage 3-A source mesh objects (same order as --low)")
-    parser.add_argument("--body", default="", help="optional body mesh included during AO bake")
+    parser.add_argument("--low", required=True, help="Comma-separated Stage 3-B target mesh objects")
+    parser.add_argument("--high", default="", help="Comma-separated Stage 3-A source mesh objects (same order as --low)")
+    parser.add_argument("--cage", default="", help="Optional comma-separated custom cage meshes (same order as --low)")
+    parser.add_argument("--body", default="", help="Optional body mesh included during AO bake")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--prefix", required=True)
     parser.add_argument("--size", type=int, default=2048)
@@ -294,44 +324,67 @@ def main():
     parser.add_argument("--ray-distance", type=float, default=0.03)
     parser.add_argument("--ao-distance", type=float, default=0.12)
     parser.add_argument("--margin", type=int, default=16)
+    parser.add_argument("--normal-orientation", choices=("opengl", "directx"), default="opengl")
+    parser.add_argument("--device", choices=("CPU", "GPU"), default="CPU")
     parser.add_argument("--maps", default="normal,ao,curvature")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
-    low_names = [n.strip() for n in options.low.split(",") if n.strip()]
-    high_names = [n.strip() for n in options.high.split(",") if n.strip()]
+    low_names = parse_list_arg(options.low)
+    high_names = parse_list_arg(options.high)
+    cage_names = parse_list_arg(options.cage)
     if high_names and len(high_names) != len(low_names):
         parser.error("--high must have the same number of meshes as --low")
-    pairs = [(bpy.data.objects[high_names[i]] if high_names else None, bpy.data.objects[name])
-             for i, name in enumerate(low_names)]
+    if cage_names and len(cage_names) != len(low_names):
+        parser.error("--cage must have the same number of meshes as --low")
+
+    triples = [
+        (
+            bpy.data.objects[high_names[i]] if high_names else None,
+            bpy.data.objects[name],
+            bpy.data.objects[cage_names[i]] if cage_names else None,
+        )
+        for i, name in enumerate(low_names)
+    ]
+    for _, low, _ in triples:
+        quads = sum(len(p.vertices) > 3 for p in low.data.polygons)
+        if quads and high_names:
+            print(f"NOTE {low.name} has {quads} non-triangle polygon(s); export with --triangulate (or apply Triangulate) "
+                  "if diagonal shading mismatches appear in Unity/Unreal")
+
     body = bpy.data.objects[options.body] if options.body else None
-    wanted = {m.strip().lower() for m in options.maps.split(",") if m.strip()}
+    wanted = {m.lower() for m in parse_list_arg(options.maps)}
     out_dir = os.path.abspath(options.out_dir)
     os.makedirs(out_dir, exist_ok=True)
 
     outputs = []
-    normal_rgb, normal_cov = None, None
+    used_device = options.device
     if ("normal" in wanted or "curvature" in wanted) and high_names:
-        normal_rgb, normal_cov = bake_pass(pairs, None, options.size, options.samples,
-                                           options.extrusion, options.ray_distance, options.ao_distance, "normal")
+        normal_rgb, normal_cov, used_device = bake_pass(
+            triples, None, options.size, options.samples, options.extrusion,
+            options.ray_distance, options.ao_distance, "normal", options.normal_orientation, options.device,
+        )
         dilated_normal = dilate_rgb(normal_rgb, normal_cov, options.margin)
         if "normal" in wanted:
             path = os.path.join(out_dir, f"{options.prefix}_BakedNormal.png")
             save_png(path, dilated_normal, is_non_color=True)
             outputs.append(path)
         if "curvature" in wanted:
-            curv_rgb = curvature_from_normal(dilated_normal, normal_cov)
+            curv_rgb = curvature_from_normal(dilated_normal, normal_cov, options.normal_orientation)
             path = os.path.join(out_dir, f"{options.prefix}_Curvature.png")
             save_png(path, dilate_rgb(curv_rgb, normal_cov, options.margin), is_non_color=True)
             outputs.append(path)
 
     if "ao" in wanted:
-        ao_rgb, ao_cov = bake_pass(pairs, body, options.size, options.samples,
-                                   options.extrusion, options.ray_distance, options.ao_distance, "ao")
+        ao_rgb, ao_cov, used_device = bake_pass(
+            triples, body, options.size, options.samples, options.extrusion,
+            options.ray_distance, options.ao_distance, "ao", options.normal_orientation, options.device,
+        )
         path = os.path.join(out_dir, f"{options.prefix}_BakedAO.png")
         save_png(path, dilate_rgb(ao_rgb, ao_cov, options.margin), is_non_color=True)
         outputs.append(path)
 
-    print("BAKED", options.prefix, "size", options.size, "files", outputs)
+    print("BAKED", options.prefix, "size", options.size, "orientation", options.normal_orientation,
+          "device", used_device, "files", outputs)
 
 
 if __name__ == "__main__":

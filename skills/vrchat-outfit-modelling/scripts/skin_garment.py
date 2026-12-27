@@ -1,25 +1,20 @@
 """Bind garment part(s) to the avatar: copy weights and body-shape Shape Keys using physical-distance smoothing.
 
 Single garment:
-  blender -b details.blend --factory-startup --python-exit-code 1 --python skin_garment.py -- \
+  blender -b details.blend --factory-startup --disable-autoexec --python-exit-code 1 --python skin_garment.py -- \
       --body Body_base --garment Shirt --keys Breasts_big,Waist_slim --out skinned.blend \
       [--prefix Shirt_] [--exclude-bones Hair_,Skirt_] [--weight-radius-mm 14] [--key-radius-mm 35] \
-      [--preserve-bones Swing_,Ribbon_]
+      [--preserve-bones Swing_,Ribbon_] [--clean-non-deform] [--check-symmetry]
 
 Multi-part layered outfit (inner to outer):
-  blender -b details.blend --factory-startup --python-exit-code 1 --python skin_garment.py -- \
+  blender -b details.blend --factory-startup --disable-autoexec --python-exit-code 1 --python skin_garment.py -- \
       --body Body_base --garments Costume_Top,Costume_Jacket --layer-chain \
       --keys Breasts_big,Waist_slim --prefixes Top_,Jacket_ --breast-dampen 1.0,0.25 \
       --exclude-bones Hair_,Skirt_ --out skinned.blend
 
 Run at Rest Pose with all body Shape Keys at 0 and all non-Armature modifiers already applied.
-By default, weights and Shape Key deltas diffuse by physical surface distance (--weight-radius-mm,
---key-radius-mm), which gives consistent smoothing across non-uniform retopologized meshes (unlike
-unweighted hop counts). Legacy --weight-steps / --key-steps remain accepted as overrides.
---inner-garments / --layer-chain keep outer layers clear of inner garments during poses and Shape Keys.
---breast-dampen (<1.0, e.g. 0.25 for jackets) transfers excess Breast_* weight to its parent spine/chest
-bone so stiff outerwear does not rubber-jiggle with chest PhysBones.
---preserve-bones keeps hand-painted garment bone groups exact and fills remaining weight/slots from body.
+Reports deform-only influence counts, unnormalized vertices, remaining non-deform vertex groups
+(such as Cloth Pin groups), and warns if --breast-dampen < 1.0 matches zero bones.
 """
 import argparse
 import os
@@ -31,6 +26,10 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.interpolate import poly_3d_calc
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import configure_utf8_stdout, ensure_object_mode, find_armature, parse_list_arg  # noqa: E402
+
 MAX_INFLUENCES = 4
 MIN_WEIGHT = 0.01
 KEY_CLEARANCE_RATIO = 0.7
@@ -40,6 +39,7 @@ INNER_WEIGHT_RANGE = 0.03
 PUSH_STEPS = 12
 EDGE_FLOOR_M = 0.003
 MAX_DIFFUSION_SUBSTEPS = 250
+DEFAULT_BREAST_PREFIXES = "Breast_,Bust_,Mune_,Oppai_,Chest_L,Chest_R,J_Sec_L_Bust,J_Sec_R_Bust"
 
 
 def adjacency(data):
@@ -59,7 +59,6 @@ def diffuse_hops(values, links, steps):
 
 
 def diffuse_physical(values, points, edges, radius_mm):
-    """Edge-length-weighted heat diffusion so smoothing covers a uniform physical distance on non-uniform meshes."""
     if radius_mm <= 0 or len(edges) == 0:
         return values
     radius_m = radius_mm / 1000.0
@@ -77,7 +76,6 @@ def diffuse_physical(values, points, edges, radius_mm):
     max_rate = float(rates.max())
     if max_rate <= 0:
         return values
-    # Convex-combination stability limit guarantees zero oscillation and preserves row sums.
     target_time = 0.5 * radius_m * radius_m
     dt_safe = 0.4 / max_rate
     steps = min(MAX_DIFFUSION_SUBSTEPS, max(1, int(np.ceil(target_time / dt_safe))))
@@ -104,7 +102,6 @@ def build_surface(points, polygons):
 
 
 def sample_surface(tree, points, polygons, garment_points):
-    """For each garment vertex: surface polygon vertices, barycentric weights, and Euclidean distance."""
     samples = []
     for point in garment_points:
         location, _, index, dist = tree.find_nearest(Vector(point))
@@ -120,7 +117,6 @@ def signed_distance(tree, point):
 
 
 def reserved_weights(garment, armature, prefixes):
-    """Reserve both weight and slots so even small painted influences survive pruning."""
     if not prefixes:
         n = len(garment.data.vertices)
         return set(), np.ones(n), np.full(n, MAX_INFLUENCES)
@@ -159,12 +155,12 @@ def read_weight_matrix(obj, names):
     return matrix
 
 
-def apply_breast_dampen(weights, names, armature, prefixes, factor):
-    """Redirect excess breast weight to the nearest non-breast parent deform bone (e.g. Chest)."""
+def apply_breast_dampen(weights, names, armature, prefixes, factor, garment_name):
     if factor >= 1.0 or not prefixes:
         return weights
     col_by_name = {n: i for i, n in enumerate(names)}
     out = weights.copy()
+    matched = []
     for i, name in enumerate(names):
         if not name.startswith(prefixes):
             continue
@@ -177,28 +173,33 @@ def apply_breast_dampen(weights, names, armature, prefixes, factor):
                 break
         if target_col is None:
             continue
+        matched.append(name)
         moved = out[:, i] * (1.0 - factor)
         out[:, i] *= factor
         out[:, target_col] += moved
+    if not matched:
+        print(f"WARNING --breast-dampen={factor} on {garment_name} matched 0 bones "
+              f"(checked prefixes {prefixes}); pass --breast-prefixes for this avatar's bone names")
+    else:
+        print(f"BREAST_DAMPEN {garment_name} factor={factor} bones={matched}")
     return out
 
 
 def copy_weights(body, garment, rest, edges, links, samples, inner_layers, excluded, preserved,
-                 radius_mm, legacy_steps, follow_inner, breast_dampen, breast_prefixes):
-    armature = body.find_armature()
+                 radius_mm, legacy_steps, follow_inner, breast_dampen, breast_prefixes, clean_non_deform):
+    armature = find_armature(body)
+    deform = {b.name for b in armature.data.bones if b.use_deform}
     kept, remaining, slots = reserved_weights(garment, armature, preserved)
     names = [g.name for g in body.vertex_groups
-             if g.name in armature.data.bones and armature.data.bones[g.name].use_deform
-             and g.name not in kept and not g.name.startswith(excluded)]
+             if g.name in deform and g.name not in kept and not g.name.startswith(excluded)]
     source = read_weight_matrix(body, names)
     weights = np.array([np.average(source[list(c)], axis=0, weights=f) for c, f, _ in samples])
 
-    # Blend weights from inner garment layers where the outer layer sits directly over them.
     if inner_layers and follow_inner > 0:
         inner_points, inner_polys, inner_weights = [], [], []
         offset = 0
         for inner in inner_layers:
-            pts = np.array([inner.matrix_world @ v.co for v in inner.data.vertices])
+            pts = mesh_world_points(inner)
             polys = [tuple(vi + offset for vi in p.vertices) for p in inner.data.polygons]
             inner_points.append(pts)
             inner_polys.extend(polys)
@@ -214,11 +215,10 @@ def copy_weights(body, garment, rest, edges, links, samples, inner_layers, exclu
                 factors = poly_3d_calc([Vector(all_inner_pts[c]) for c in corners], loc)
                 iw = np.average(all_inner_w[list(corners)], axis=0, weights=factors)
                 if iw.sum() > 0.5:
-                    # Fade out smoothly as distance approaches INNER_WEIGHT_RANGE.
                     t = follow_inner * (1.0 - dist / INNER_WEIGHT_RANGE)
                     weights[idx] = (1.0 - t) * weights[idx] + t * iw
 
-    weights = apply_breast_dampen(weights, names, armature, breast_prefixes, breast_dampen)
+    weights = apply_breast_dampen(weights, names, armature, breast_prefixes, breast_dampen, garment.name)
     weights = smooth_field(weights, rest, edges, links, radius_mm, legacy_steps)
     order = np.argsort(weights, axis=1)[:, ::-1]
     np.put_along_axis(weights, order[:, MAX_INFLUENCES:], 0, axis=1)
@@ -231,8 +231,11 @@ def copy_weights(body, garment, rest, edges, links, samples, inner_layers, exclu
     if missing.any():
         raise RuntimeError(f"{int(missing.sum())} vertices on {garment.name} found no body weights")
     weights *= (remaining / np.where(total > 0, total, 1))[:, None]
+
     for group in reversed(list(garment.vertex_groups)):
-        if group.name not in kept:
+        if group.name in kept:
+            continue
+        if clean_non_deform or group.name in deform:
             garment.vertex_groups.remove(group)
     if kept:
         print("PRESERVED", garment.name, "groups", sorted(kept), "vertices", int((slots < MAX_INFLUENCES).sum()))
@@ -246,7 +249,6 @@ def copy_weights(body, garment, rest, edges, links, samples, inner_layers, exclu
 
 
 def find_matching_key(obj, base_key_name):
-    """Find a Shape Key on an inner garment matching base_key_name (exact or prefixed)."""
     if not obj.data.shape_keys:
         return None
     blocks = obj.data.shape_keys.key_blocks
@@ -284,7 +286,6 @@ def combined_surface(body_pts, body_polys, inner_layers, key_name=None):
 
 def key_offsets(rest, morphed_body, body_points, body_polys, inner_layers, key_name,
                 samples, edges, links, rest_distance, radius_mm, legacy_steps, max_clearance_m):
-    """Follow the body, spread movement smoothly by physical distance, then stay clear of body + inner layers."""
     moved = morphed_body - body_points
     delta = np.array([np.average(moved[list(c)], axis=0, weights=f) for c, f, _ in samples])
     delta = smooth_field(delta, rest, edges, links, radius_mm, legacy_steps)
@@ -326,43 +327,41 @@ def expand_per_part(raw, count, default, parser, flag_name):
 
 
 def main():
+    configure_utf8_stdout()
+    ensure_object_mode()
     parser = argparse.ArgumentParser()
     parser.add_argument("--body", required=True)
-    parser.add_argument("--garment", help="single garment object (alias for --garments)")
-    parser.add_argument("--garments", help="comma-separated garment objects, ordered inner to outer")
+    parser.add_argument("--garment", help="Single garment object (alias for --garments)")
+    parser.add_argument("--garments", help="Comma-separated garment objects, ordered inner to outer")
     parser.add_argument("--keys", default="")
     parser.add_argument("--prefix", default="")
-    parser.add_argument("--prefixes", default="", help="comma-separated per-garment Shape Key prefixes")
+    parser.add_argument("--prefixes", default="", help="Comma-separated per-garment Shape Key prefixes")
     parser.add_argument("--exclude-bones", default="")
     parser.add_argument("--preserve-bones")
-    parser.add_argument("--weight-radius-mm", type=float, default=14.0,
-                        help="physical surface smoothing radius in mm for weights (default 14)")
-    parser.add_argument("--key-radius-mm", type=float, default=35.0,
-                        help="physical surface smoothing radius in mm for Shape Keys (default 35)")
-    parser.add_argument("--weight-steps", type=int, default=None,
-                        help="legacy hop-count override for weight smoothing")
-    parser.add_argument("--key-steps", type=int, default=None,
-                        help="legacy hop-count override for Shape Key smoothing")
-    parser.add_argument("--inner-garments", default="",
-                        help="already-skinned inner garment layers to stay clear of")
-    parser.add_argument("--layer-chain", action="store_true",
-                        help="each garment in --garments acts as an inner layer for subsequent garments")
-    parser.add_argument("--follow-inner-weights", type=float, default=0.65,
-                        help="0..1 blend toward inner garment weights where layers overlap")
-    parser.add_argument("--breast-dampen", default="1.0",
-                        help="0..1 breast weight multiplier (single or comma-separated per garment)")
-    parser.add_argument("--breast-prefixes", default="Breast_")
+    parser.add_argument("--weight-radius-mm", type=float, default=14.0)
+    parser.add_argument("--key-radius-mm", type=float, default=35.0)
+    parser.add_argument("--weight-steps", type=int, default=None)
+    parser.add_argument("--key-steps", type=int, default=None)
+    parser.add_argument("--inner-garments", default="")
+    parser.add_argument("--layer-chain", action="store_true")
+    parser.add_argument("--follow-inner-weights", type=float, default=0.65)
+    parser.add_argument("--breast-dampen", default="1.0")
+    parser.add_argument("--breast-prefixes", default=DEFAULT_BREAST_PREFIXES)
     parser.add_argument("--max-clearance-mm", type=float, default=6.0)
+    parser.add_argument("--clean-non-deform", action="store_true",
+                        help="Remove non-deform vertex groups (such as Cloth Pin groups) during skinning")
+    parser.add_argument("--check-symmetry", action="store_true",
+                        help="Run L/R weight mirror symmetry & opposite-side bleed diagnostics after transfer")
     parser.add_argument("--ignore-modifiers", action="store_true")
     parser.add_argument("--out", required=True)
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
-    garment_names = [n.strip() for n in (options.garments or options.garment or "").split(",") if n.strip()]
+    garment_names = parse_list_arg(options.garments or options.garment)
     if not garment_names:
         parser.error("provide --garments or --garment")
     prefixes = expand_per_part(options.prefixes, len(garment_names), options.prefix, parser, "--prefixes")
     dampens = [float(v) for v in expand_per_part(options.breast_dampen, len(garment_names), "1.0", parser, "--breast-dampen")]
-    breast_prefixes = tuple(p.strip() for p in options.breast_prefixes.split(",") if p.strip())
+    breast_prefixes = tuple(parse_list_arg(options.breast_prefixes))
 
     preserved = ()
     if options.preserve_bones is not None:
@@ -371,7 +370,10 @@ def main():
             parser.error("--preserve-bones needs non-empty prefixes")
 
     body = bpy.data.objects[options.body]
-    armature = body.find_armature()
+    armature = find_armature(body)
+    if armature is None:
+        parser.error(f"Body {body.name} has no Armature")
+    deform_bones = {b.name for b in armature.data.bones if b.use_deform}
     to_world = np.array(body.matrix_world)
     inverse = np.linalg.inv(to_world)
     body_polys = [tuple(p.vertices) for p in body.data.polygons]
@@ -381,13 +383,17 @@ def main():
 
     body_points = mesh_world_points(body)
     body_tree = build_surface(body_points, body_polys)
-    excluded = tuple(p.strip() for p in options.exclude_bones.split(",") if p.strip()) or ("\0",)
-    inner_layers = [bpy.data.objects[n.strip()] for n in options.inner_garments.split(",") if n.strip()]
-    key_names = [n.strip() for n in options.keys.split(",") if n.strip()]
+    excluded = tuple(parse_list_arg(options.exclude_bones)) or ("\0",)
+    inner_layers = [bpy.data.objects[n] for n in parse_list_arg(options.inner_garments)]
+    key_names = parse_list_arg(options.keys)
     max_clearance_m = options.max_clearance_mm / 1000.0
 
     def local(points):
         return points @ inverse[:3, :3].T + inverse[:3, 3]
+
+    analyze_weights = None
+    if options.check_symmetry:
+        from check_mesh import analyze_weights  # noqa: E402
 
     for garment_name, key_prefix, dampen in zip(garment_names, prefixes, dampens):
         garment = bpy.data.objects[garment_name]
@@ -395,29 +401,29 @@ def main():
         bindings = [mod for mod in garment.modifiers if mod.type == "ARMATURE"]
         if len(bindings) > 1 or (bindings and bindings[0].object != armature):
             parser.error(f"{garment.name} must use one modifier targeting the body armature")
-        if preserved and garment.find_armature() not in (None, armature):
+        if preserved and find_armature(garment) not in (None, armature):
             parser.error(f"Painted garment {garment.name} and body must use the same working armature")
         if garment.data.shape_keys:
             if key_names:
                 parser.error(f"{garment.name} already has Shape Keys; omit --keys for weight transfer only")
-            if garment.find_armature() != armature or garment.matrix_world != body.matrix_world:
+            if find_armature(garment) != armature or garment.matrix_world != body.matrix_world:
                 parser.error("Weight-only transfer with Shape Keys requires the body's binding and mesh space")
 
-        rest = np.array([garment.matrix_world @ v.co for v in garment.data.vertices])
+        # Read Basis coordinates when Shape Keys already exist so world positions stay consistent.
+        rest = mesh_world_points(garment)
         edges = np.array([[e.vertices[0], e.vertices[1]] for e in garment.data.edges], dtype=np.int32)
         links = adjacency(garment.data)
         samples = sample_surface(body_tree, body_points, body_polys, rest)
         rest_tree = combined_surface(body_points, body_polys, inner_layers, key_name=None)
         rest_distance = np.array([max(signed_distance(rest_tree, p)[0], 0.0) for p in rest])
 
-        # Only enforce --preserve-bones on garments that carry matching painted groups.
         part_preserved = tuple(p for p in preserved if any(g.name.startswith(p) for g in garment.vertex_groups))
         if preserved and len(garment_names) == 1:
             part_preserved = preserved
 
         copy_weights(body, garment, rest, edges, links, samples, inner_layers, excluded, part_preserved,
                      options.weight_radius_mm, options.weight_steps, options.follow_inner_weights,
-                     dampen, breast_prefixes)
+                     dampen, breast_prefixes, options.clean_non_deform)
 
         if not garment.data.shape_keys:
             garment.data.vertices.foreach_set("co", local(rest).ravel())
@@ -434,7 +440,6 @@ def main():
                                 samples, edges, links, rest_distance, options.key_radius_mm,
                                 options.key_steps, max_clearance_m)
             key = garment.shape_key_add(name=key_prefix + name, from_mix=False)
-            # Blender may create keys already switched on, which would hide errors in every later check.
             key.value = 0
             key.data.foreach_set("co", local(rest + delta).ravel())
             length = np.linalg.norm(delta, axis=1) * 1000
@@ -442,9 +447,25 @@ def main():
                   "max mm", round(float(length.max()), 1))
 
         garment.data.update()
-        counts = [sum(g.weight > 0 for g in v.groups) for v in garment.data.vertices]
-        print("WEIGHTS", garment.name, "groups", [g.name for g in garment.vertex_groups],
-              "unassigned", counts.count(0), "max influences", max(counts) if counts else 0)
+        deform_indices = {g.index for g in garment.vertex_groups if g.name in deform_bones}
+        non_deform = [g.name for g in garment.vertex_groups if g.name not in deform_bones]
+        counts, unnorm = [], 0
+        for v in garment.data.vertices:
+            ws = [g.weight for g in v.groups if g.group in deform_indices and g.weight > 0]
+            counts.append(len(ws))
+            if ws and abs(sum(ws) - 1.0) > 0.01:
+                unnorm += 1
+        print("WEIGHTS", garment.name, "groups", [g.name for g in garment.vertex_groups if g.name in deform_bones],
+              "unassigned", counts.count(0), "max influences", max(counts) if counts else 0,
+              "unnormalized", unnorm)
+        if non_deform:
+            print(f"NOTE {garment.name} still carries non-deform vertex groups {non_deform} "
+                  "(pass --clean-non-deform or remove before export)")
+        if analyze_weights is not None:
+            w_diag = analyze_weights(garment)
+            print("SYMMETRY", garment.name, "bleed", w_diag["opposite_side_bleed"],
+                  "asymmetric_pairs", w_diag["weight_asymmetric_pairs"],
+                  "max_asymmetry", w_diag["weight_max_asymmetry"])
 
         if options.layer_chain:
             inner_layers.append(garment)

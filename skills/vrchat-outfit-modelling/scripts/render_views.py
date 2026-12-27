@@ -1,29 +1,38 @@
-"""Render fixed, repeatable orthographic views of a dressed avatar (single or multi-part outfit).
+"""Render fixed, repeatable orthographic views of a 3D model or dressed avatar.
 
-blender -b FILE.blend --factory-startup --python-exit-code 1 --python render_views.py -- \
+blender -b FILE.blend --factory-startup --disable-autoexec --python-exit-code 1 --python render_views.py -- \
     --focus Top,Jacket --out DIR [--prefix stage2] [--show Top,Jacket,Body_base] [--body Body_base] \
     [--margin 1.35] [--resolution 900] [--views front,front_quarter,side,back] \
-    [--closeup collar|chest|armpit|waist|hem|x,y,z:scale] \
-    [--texture color.png | Top=top.png,Jacket=jacket.png] [--wire]
+    [--closeup collar|chest|armpit|waist|hem|x,y,z:scale] [--closeup-bone UpperArm.L:0.35] \
+    [--front-axis -Y|+Y|+X|-X] [--rig-profile rig.json] \
+    [--texture color.png | Top=top.png,Jacket=jacket.png] [--wire] [--face-orientation]
 
-The .blend is never saved. Avatars face -Y, as Unity-oriented FBX files do after import.
---focus accepts one object or a comma-separated list of separated outfit parts to frame together.
---wire draws the edges of the focused garment(s) to judge topology.
---texture switches from gray clay to a two-tone cel preview (single shared atlas or per-object map).
---frame X Y Z WIDTH reuses a printed FRAME. --frame-file PATH saves or loads it as JSON.
---closeup frames a specific area (collar, chest, armpit, waist, hem) derived from the focus bounds.
-In clay mode, objects left at Blender's default white color receive distinct neutral colors so
-body vs layered garments remain readable.
+The .blend is never saved. --focus accepts one or more comma-separated objects to frame together.
+--wire draws edges as geometry; --texture switches to two-tone cel preview; --face-orientation
+renders front faces blue and back faces red to immediately spot flipped normals.
+--closeup-bone frames a bone's world head position directly so closeups stay accurate regardless
+of avatar height or garment type (skirts, shoes, hats, props).
 """
 import argparse
 import json
-from pathlib import Path
 import math
 import os
 import sys
+from pathlib import Path
 
 import bpy
 from mathutils import Vector
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import (  # noqa: E402
+    configure_utf8_stdout,
+    ensure_object_mode,
+    find_armature,
+    parse_list_arg,
+    world_scale_magnitude,
+)
+from _rig import FRONT_TO_YAW_DEG, load_rig_profile  # noqa: E402
 
 VIEW_ANGLES = {
     "front": 0,
@@ -49,6 +58,20 @@ GARMENT_CLAY_PALETTE = [
 ]
 
 
+def _mix_color_sockets(node):
+    """Find RGBA Factor/A/B inputs and Result output by name/type rather than brittle numeric indices."""
+    fac = next(s for s in node.inputs if s.name == "Factor" and s.type == "VALUE")
+    a = next(s for s in node.inputs if s.name == "A" and s.type == "RGBA")
+    b = next(s for s in node.inputs if s.name == "B" and s.type == "RGBA")
+    out = next(s for s in node.outputs if s.type == "RGBA")
+    return fac, a, b, out
+
+
+def _eevee_engine(scene):
+    engines = {e.identifier for e in scene.render.bl_rna.properties["engine"].enum_items}
+    return "BLENDER_EEVEE" if "BLENDER_EEVEE" in engines else "BLENDER_EEVEE_NEXT"
+
+
 def toon_material(name, color, texture=None):
     """Emission only, so the preview does not depend on lights or exposure."""
     material = bpy.data.materials.new(name)
@@ -65,16 +88,35 @@ def toon_material(name, color, texture=None):
     links.new(facing.outputs["Value"], ramp.inputs["Fac"])
     tint = nodes.new("ShaderNodeMix")
     tint.data_type, tint.blend_type = "RGBA", "MULTIPLY"
-    tint.inputs[0].default_value = 1
-    # Mix nodes carry one socket set per data type; 6 and 7 are the color inputs, output 2 the color.
-    tint.inputs[6].default_value = color
+    fac_sock, a_sock, b_sock, out_sock = _mix_color_sockets(tint)
+    fac_sock.default_value = 1.0
+    a_sock.default_value = color
     if texture:
         image = nodes.new("ShaderNodeTexImage")
         image.image = bpy.data.images.load(os.path.abspath(texture), check_existing=True)
-        links.new(image.outputs["Color"], tint.inputs[6])
-    links.new(ramp.outputs["Color"], tint.inputs[7])
+        links.new(image.outputs["Color"], a_sock)
+    links.new(ramp.outputs["Color"], b_sock)
     emission = nodes.new("ShaderNodeEmission")
-    links.new(tint.outputs[2], emission.inputs["Color"])
+    links.new(out_sock, emission.inputs["Color"])
+    links.new(emission.outputs["Emission"], nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    return material
+
+
+def face_orientation_material(name):
+    """Blue for outward front-facing polygons, red for back-facing (flipped) polygons."""
+    material = bpy.data.materials.new(name)
+    material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    geom = nodes.new("ShaderNodeNewGeometry")
+    mix = nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    fac_sock, a_sock, b_sock, out_sock = _mix_color_sockets(mix)
+    a_sock.default_value = (0.14, 0.36, 0.90, 1.0)
+    b_sock.default_value = (0.92, 0.12, 0.12, 1.0)
+    links.new(geom.outputs["Backfacing"], fac_sock)
+    emission = nodes.new("ShaderNodeEmission")
+    links.new(out_sock, emission.inputs["Color"])
     links.new(emission.outputs["Emission"], nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
     return material
 
@@ -84,7 +126,6 @@ def is_default_white(color):
 
 
 def assign_distinct_clay_colors(scene, focus_names, body_name=None):
-    """Prevent default white meshes from blending together in clay renders."""
     palette_idx = 0
     focus_set = set(focus_names)
     for item in scene.objects:
@@ -100,7 +141,6 @@ def assign_distinct_clay_colors(scene, focus_names, body_name=None):
 
 
 def show_wire(scene, items):
-    """Lines as geometry, so they also render without a viewport."""
     for shown in scene.objects:
         if shown.type == "MESH":
             shown.data.materials.clear()
@@ -114,11 +154,9 @@ def show_wire(scene, items):
     for item in items:
         item.data.materials.append(line)
         wire = item.modifiers.new("Wire", "WIREFRAME")
-        # The width is in object units, and avatars often carry a 0.01 scale.
-        scale = max(abs(item.matrix_world.to_scale().x), 1e-6)
+        scale = world_scale_magnitude(item)
         wire.thickness = WIRE_WIDTH / scale
         wire.use_replace, wire.use_even_offset, wire.use_boundary = False, False, True
-        # Centered on the surface, lines show on both sides, even where faces are turned over.
         wire.offset, wire.material_offset = 0, 1
     scene.display.shading.color_type = "MATERIAL"
 
@@ -138,21 +176,54 @@ def parse_texture_map(texture_spec, focus_names):
     return {name: texture_spec for name in focus_names}
 
 
+def _set_eevee_bg(scene):
+    scene.render.engine = _eevee_engine(scene)
+    scene.view_settings.view_transform = "Standard"
+    if scene.world and scene.world.node_tree:
+        for node in scene.world.node_tree.nodes:
+            if node.type == "BACKGROUND":
+                node.inputs["Color"].default_value = (*BACKGROUND_COLOR, 1)
+
+
 def use_toon(scene, texture_map):
     for item in scene.objects:
         if item.type == "MESH" and not item.hide_render:
             item.data.materials.clear()
             item.data.materials.append(toon_material(item.name, item.color, texture_map.get(item.name)))
-    # Blender 4.2-4.5 names EEVEE "BLENDER_EEVEE_NEXT", whereas Blender 5.x uses "BLENDER_EEVEE".
-    engines = {e.identifier for e in scene.render.bl_rna.properties["engine"].enum_items}
-    scene.render.engine = "BLENDER_EEVEE" if "BLENDER_EEVEE" in engines else "BLENDER_EEVEE_NEXT"
-    scene.view_settings.view_transform = "Standard"
+    _set_eevee_bg(scene)
+
+
+def use_face_orientation(scene):
+    mat = face_orientation_material("FaceOrientation")
+    for item in scene.objects:
+        if item.type == "MESH" and not item.hide_render:
+            item.data.materials.clear()
+            item.data.materials.append(mat)
+    _set_eevee_bg(scene)
 
 
 def world_bounds(items):
     corners = [item.matrix_world @ Vector(corner) for item in items for corner in item.bound_box]
     return (Vector(min(c[i] for c in corners) for i in range(3)),
             Vector(max(c[i] for c in corners) for i in range(3)))
+
+
+def resolve_bone_framing(focus_items, body_name, closeup_bone):
+    bone_name, _, width_text = closeup_bone.partition(":")
+    width = float(width_text) if width_text else 0.32
+    armature = None
+    for obj in focus_items:
+        armature = find_armature(obj)
+        if armature:
+            break
+    if armature is None and body_name and body_name in bpy.data.objects:
+        armature = find_armature(bpy.data.objects[body_name])
+    if armature is None:
+        armature = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
+    if armature is None or bone_name not in armature.pose.bones:
+        raise ValueError(f"Bone {bone_name!r} not found for --closeup-bone")
+    center = armature.matrix_world @ armature.pose.bones[bone_name].head
+    return center, width
 
 
 def resolve_framing(low, high, margin, closeup):
@@ -179,9 +250,11 @@ def resolve_framing(low, high, margin, closeup):
 
 def render_views(focus, out_dir, prefix, show, margin, resolution=900,
                  views=("front", "front_quarter", "side", "back"),
-                 texture=None, wire=False, frame=None, closeup=None, body_name=None, frame_file=None):
-    if wire and texture:
-        raise ValueError("--wire and --texture cannot be combined in one pass; run separately")
+                 texture=None, wire=False, face_orientation=False, frame=None,
+                 closeup=None, closeup_bone=None, body_name=None, frame_file=None, front_axis="-Y"):
+    modes = int(bool(wire)) + int(bool(texture)) + int(bool(face_orientation))
+    if modes > 1:
+        raise ValueError("Choose at most one of --wire, --texture, and --face-orientation per pass")
     focus_names = [focus] if isinstance(focus, str) else list(focus)
     focus_items = [bpy.data.objects[name] for name in focus_names]
     scene = bpy.context.scene
@@ -196,12 +269,15 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900,
         data = json.loads(frame_file.read_text(encoding="utf-8"))
         frame = [*data["center"], data["ortho_scale"]]
     if frame is None:
-        graph = bpy.context.evaluated_depsgraph_get()
-        low, high = world_bounds([item.evaluated_get(graph) for item in focus_items])
-        center, ortho_scale = resolve_framing(low, high, margin, closeup)
+        if closeup_bone:
+            center, ortho_scale = resolve_bone_framing(focus_items, body_name, closeup_bone)
+        else:
+            graph = bpy.context.evaluated_depsgraph_get()
+            low, high = world_bounds([item.evaluated_get(graph) for item in focus_items])
+            center, ortho_scale = resolve_framing(low, high, margin, closeup)
         frame = [*center, ortho_scale]
-    elif closeup:
-        raise ValueError("Choose either --frame or --closeup")
+    elif closeup or closeup_bone:
+        raise ValueError("Choose either --frame or --closeup/--closeup-bone")
     if len(frame) != 4 or not all(math.isfinite(v) for v in frame) or frame[3] <= 0:
         raise ValueError("Expected finite coordinates and positive width")
     if frame_file and not frame_file.exists():
@@ -228,16 +304,17 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900,
     scene.render.image_settings.file_format = "PNG"
     if wire:
         show_wire(scene, focus_items)
-    if texture:
+    elif texture:
         use_toon(scene, parse_texture_map(texture, focus_names))
-        for node in scene.world.node_tree.nodes if scene.world.node_tree else ():
-            if node.type == "BACKGROUND":
-                node.inputs["Color"].default_value = (*BACKGROUND_COLOR, 1)
+    elif face_orientation:
+        use_face_orientation(scene)
+
+    yaw_offset = FRONT_TO_YAW_DEG.get(front_axis, 0.0)
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     paths = []
     for name in views:
-        degrees = VIEW_ANGLES[name]
+        degrees = VIEW_ANGLES[name] + yaw_offset
         angle = math.radians(degrees)
         direction = Vector((math.sin(angle), -math.cos(angle), 0))
         camera.location = center + direction * CAMERA_DISTANCE
@@ -250,25 +327,37 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900,
 
 
 if __name__ == "__main__":
+    configure_utf8_stdout()
+    ensure_object_mode()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--focus", required=True, help="object name or comma-separated list of outfit parts")
+    parser.add_argument("--focus", required=True, help="Object name or comma-separated list of parts")
     parser.add_argument("--out", required=True)
     parser.add_argument("--prefix", default="view")
     parser.add_argument("--show", default="")
-    parser.add_argument("--body", default="", help="body mesh name for clay color separation")
+    parser.add_argument("--body", default="", help="Body mesh name for clay color separation")
     parser.add_argument("--margin", type=float, default=1.35)
     parser.add_argument("--frame-file", type=Path)
     parser.add_argument("--frame", nargs=4, type=float)
     parser.add_argument("--resolution", type=int, default=900)
     parser.add_argument("--views", default="front,front_quarter,side,back")
     parser.add_argument("--closeup", help="collar, chest, armpit, waist, hem, or x,y,z:scale")
-    parser.add_argument("--texture", help="single image path or PartA=a.png,PartB=b.png")
+    parser.add_argument("--closeup-bone", help="Frame around a pose bone head: BONE[:width_m]")
+    parser.add_argument("--front-axis", choices=list(FRONT_TO_YAW_DEG), default=None)
+    parser.add_argument("--rig-profile", help="Optional rig profile JSON (supplies front_axis)")
+    parser.add_argument("--texture", help="Single image path or PartA=a.png,PartB=b.png")
     parser.add_argument("--wire", action="store_true")
+    parser.add_argument("--face-orientation", action="store_true",
+                        help="Render front faces blue and back faces red to spot flipped normals")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    focus_list = [n.strip() for n in options.focus.split(",") if n.strip()]
-    shown = {n.strip() for n in options.show.split(",") if n.strip()}
-    view_list = [v.strip() for v in options.views.split(",") if v.strip()]
+    profile = load_rig_profile(options.rig_profile) if options.rig_profile else None
+    front_axis = options.front_axis or (profile["front_axis"] if profile else "-Y")
+    focus_list = parse_list_arg(options.focus)
+    shown = set(parse_list_arg(options.show))
+    view_list = parse_list_arg(options.views)
     print("RENDERED", render_views(
         focus_list, options.out, options.prefix, shown, options.margin,
         resolution=options.resolution, views=view_list, texture=options.texture,
-        wire=options.wire, frame=options.frame, frame_file=options.frame_file, closeup=options.closeup, body_name=options.body or None))
+        wire=options.wire, face_orientation=options.face_orientation, frame=options.frame,
+        frame_file=options.frame_file, closeup=options.closeup, closeup_bone=options.closeup_bone,
+        body_name=options.body or None, front_axis=front_axis,
+    ))

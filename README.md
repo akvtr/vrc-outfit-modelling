@@ -1,22 +1,23 @@
 # vrc-outfit-modelling
 
-VRChatアバター用の衣装をBlenderで作り、Unityで着用確認するまでを進めるClaude Code Skillです。形の承認、貫通の測定、書き出しの照合など、段階ごとに次へ進む条件を決めています。
+VRChatアバター用衣装および汎用3Dモデル（リグ付き衣装・小物・ハードサーフェス・プロップ）をBlenderで制作・検証し、Unityで着用・動作確認するまでを一貫して進める Claude Code Skill です。段階ごとの品質ゲート（Hard Fail / Soft Warn）、数値検査と視覚検査の両立、T/Aポーズや多様なボーン命名への対応、Animator・Constraint・PhysBoneの複雑なバグ切り分けまで1つのSkillへ統合しています。
 
 ## できること
 
 | 段階 | 内容 |
 |---|---|
-| 0. デザイン | デザインが未確定なら資料を調べて候補を提示する。確定済みなら資料を記録して段階1へ進む |
-| 1. 準備 | アバターを実測し、作業用の`.blend`を作る |
-| 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
-| 3. 造形 | [縫い合わせと面の流れ](skills/vrchat-outfit-modelling/references/topology.md)を設計し、境界と変形面を色分けして検査する。UVと三角形数も確認する |
-| 4. シワと質感 | [素材設計](skills/vrchat-outfit-modelling/references/materials.md)に合わせてシワ・布目・光沢を作り、[lilToonの質感](skills/vrchat-outfit-modelling/references/liltoon.md)を距離や照明を変えて比較する |
-| 5. ウェイト | 素体からウェイトと体型用Shape Keysを写し、揺れる部分は衣装専用ボーンに配分する |
-| 6. 変形確認 | 基本7姿勢と衣装に応じた追加姿勢、体型変更で貫通を測る。素体全体や隣接層との面交差も調べる。垂れる袖などは分けて集計する |
-| 7. 書き出し | FBXを書き出し、再importして照合する。ポリゴン数を必ず報告する |
-| 8. Unity | 必要な依頼で、保存済みPrefabの体型追従・着脱・質感と対象環境別のSDK検証結果を確認する |
+| 0. デザイン | 未確定なら資料調査＋候補生成で選択を取る。確定済みなら採用資料と着脱単位を記録して段階1へ |
+| 1. 基準と実測 | [対象プロファイル](skills/vrchat-outfit-modelling/references/target-profiles.md)（PC/Mobile/VRM/PBR/静的）と予算を決め、`measure_avatar.py` で実測＋ `rig.json`（軸・T/Aポーズ・ボーン対応）を出力 |
+| 2. シルエット | [採寸から見本造形](skills/vrchat-outfit-modelling/references/garment-form.md)に沿って大まかな形を作り、固定構図4方向で承認を取る |
+| 3-A. 見本造形 | ワールド1mスケールの多層Cloth（`simulate_cloth.py`）・スカルプト・ハードサーフェス面取りで見本を承認 |
+| 3-B. トポロジー・UV | [トポロジー設計](skills/vrchat-outfit-modelling/references/topology.md)と[UVワークフロー](skills/vrchat-outfit-modelling/references/uv-workflow.md)に沿って面を張り、`check_mesh.py --strict`・`compare_shape.py`・`diagnose_topology.py`・表裏撮影で検証 |
+| 4. ベイクと質感 | `bake_maps.py`（OpenGL/DirectX Normal・AO・Curvature）と `paint_garment.py`（セル調＆PBRマップ）で[素材設計](skills/vrchat-outfit-modelling/references/materials.md)を再現し、[lilToonとモバイル質感](skills/vrchat-outfit-modelling/references/liltoon.md)で比較 |
+| 5. ウェイト・体型 | `skin_garment.py` で物理距離ウェイト＆多層Shape Keysを転送し、4ボーン・正規化・左右対称性・反対側ボーン汚染を検査 |
+| 6. 変形・バグ解析 | `check_poses.py` でT/Aポーズ・ねじれ/開脚・複合/中間体型・層間貫通・面交差を測り、[3Dバグ解析プレイブック](skills/vrchat-outfit-modelling/references/rig-animator-constraints.md)で原因を切り分ける |
+| 7. FBX書き出し | `export_garment.py` でクリーンセッションから書き出し（非Deform整理・任意三角化・静的プロップ対応）、再import照合とポリゴン数報告を実施 |
+| 8. Unity検証 | 必要な依頼で、`OutfitCheck.cs` と[Unity着用確認](skills/vrchat-outfit-modelling/references/unity-verification.md)によりPrefabの体型追従・着脱・Animator（Write Defaults/競合/EX 256bit）・Constraint循環・PhysBone発振・SDKランクを確認 |
 
-フリルや肩・脇のウェイトは手直しが前提です。揺れる衣装では[ボーンとPhysBoneの設定手順](skills/vrchat-outfit-modelling/references/dynamics.md)を参照してください。ボーンの作成とPhysBoneの設定は衣装ごとに行います。
+揺れる衣装や補助ボーンは [dynamics.md](skills/vrchat-outfit-modelling/references/dynamics.md) を参照してください。
 
 ## 対応アバター
 
@@ -24,60 +25,63 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 |---|---|---|
 | プラム -Plum- | [plum.md](skills/vrchat-outfit-modelling/avatars/plum.md) | Tシャツで段階1〜8、振袖で揺れものの確認を試行。振袖は深いしゃがみと尻尾に貫通が残る |
 
-ほかのアバターは、[_template.md](skills/vrchat-outfit-modelling/avatars/_template.md)を写して実測値を埋めると追加できます。
+ほかのアバターは `measure_avatar.py --rig-profile-out rig.json` と [_template.md](skills/vrchat-outfit-modelling/avatars/_template.md) で実測値とボーン対応をそのまま追加できます。
 
 ## 必要なもの
 
-動作を確認した環境です。
-
-- Windows 11
-- Blender 5.3.1
-- Unity 2022.3.22f1、VRChat SDK Avatars 3.10.5
-- Modular Avatar 1.18.7、lilToon 2.3.4
-- [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`（ガイドと検査ツールを同梱。[ライセンス表記](skills/vrchat-outfit-modelling/THIRD_PARTY_NOTICES.md)を参照）
-- [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
-- 新規デザインと原画の画像生成にはCodexを優先し、代替にAntigravityの `agy` を使えます。[生成例と画像を用意できない場合の進め方](skills/vrchat-outfit-modelling/references/image-generation.md)を参照してください。
-- 対象アバターのデータ(このリポジトリには含みません)
-
-Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。
+- OS: Windows 11（PowerShell）/ macOS・Linux（Bash）
+- Blender 4.3〜5.x（動作確認：Blender 4.5 / 5.3.1）
+- Unity 2022.3.22f1、VRChat SDK Avatars 3.10.5、Modular Avatar、lilToon（Unity検証・PC VRChat衣装時）
+- [uv](https://docs.astral.sh/uv/)（`paint_garment.py` のPython依存 `numpy`, `scipy`, `pillow>=10.1` を自動解決）
+- 外部MITスキルのガイドと検査ツールを本Skillへ統合済み（[THIRD_PARTY_NOTICES.md](skills/vrchat-outfit-modelling/THIRD_PARTY_NOTICES.md)）
+- 対象アバターデータ（このリポジトリには含みません）
 
 ## インストール
 
-PowerShellで、このリポジトリのルートから実行します。更新するときも同じです。
-
+### Windows (PowerShell)
 ```powershell
 .\install.ps1
 ```
 
-`skills/vrchat-outfit-modelling/` の内容を新しいインストール先に配置します。更新時は以前のフォルダを `~/.claude/skill-backups/` に退避し、旧版にだけあったファイルが読み込まれないようにします。別途用意した補助ツールを再利用するときは、退避先から衣装ごとの作業フォルダへ取り出します。
+### macOS / Linux (Bash)
+```bash
+./install.sh
+```
 
-## 使い方
+`skills/vrchat-outfit-modelling/` を `~/.claude/skills/vrchat-outfit-modelling/` へ配置します。更新時は旧版を `~/.claude/skill-backups/` へ安全に退避します。
 
-Claude Codeに、アバターと作りたい服、必要な成果物、対象環境(PCのみかQuest / Androidも含むか)を伝えます。相談や手順の確認は手元の資料で進めます。Blenderは計測・造形・FBX書き出しなどで処理が必要なとき、Unityは着せ付けやそこでしか判定できない確認が依頼に含まれるときに使います。[UnityとVRChatの確認手順](skills/vrchat-outfit-modelling/references/unity-verification.md)
+## 使い方と回帰テスト
+
+Claude Codeに、対象アバター（または3Dモデル種別）、作りたいもの、対象環境（PC / Quest・Android / VRM / PBR）を伝えます。
 
 > PlumにタイトなTシャツを作って
 
-スクリプトは単体でも使えます。引数は各ファイルの先頭に書いてあります。
+スクリプト単体実行の例（引数は各ファイル先頭を参照）：
 
 ```powershell
-blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vrchat-outfit-modelling\scripts\check_mesh.py -- --garment Shirt
+blender -b 03B_game.blend --factory-startup --disable-autoexec --python-exit-code 1 `
+    --python skills\vrchat-outfit-modelling\scripts\check_mesh.py -- --garment Shirt --strict
+```
+
+購入アバターを一切使わない合成フィクスチャでの全スクリプト自動回帰テスト：
+
+```powershell
+python tests\run_tests.py
 ```
 
 ## 構成
 
 ```
 skills/vrchat-outfit-modelling/
-├── SKILL.md      # 制作手順
-├── THIRD_PARTY_NOTICES.md  # 同梱資料のライセンス
-├── references/   # 面の割り方、UV、画像生成、揺れもの、UnityとVRChatでの着用確認
-├── avatars/      # アバターごとの実測値とひな形
-└── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し
+├── SKILL.md                  # 制作手順・品質ゲート・再実行マトリクス
+├── THIRD_PARTY_NOTICES.md    # 統合したMIT資料のライセンス表記
+├── references/               # プロファイル、上限、安全作業、造形、トポロジー、UV、素材、質感、揺れ、3Dバグ解析、Unity検証、画像生成
+├── avatars/                  # アバター別実測値とひな形
+└── scripts/                  # 実測、検査、Cloth、ベイク、描画、スキニング、ポーズ、書き出し、Unityバッチ
+tests/
+└── run_tests.py              # 合成モデルによる全スクリプト自動回帰テスト
 ```
 
-## 利用規約について
+## 利用規約・ライセンス
 
-`.blend`と`.fbx`は、購入したアバターの素体を含むことがあるためGitの対象外です。衣装を配布するときは、アバターの規約を必ず原文で確認してください。
-
-## ライセンス
-
-[MIT License](LICENSE)です。対象はこのリポジトリの内容だけで、アバターのモデルデータには及びません。
+`.blend` と `.fbx` は購入素体を含む恐れがあるためGit対象外です。配布前にアバター原文規約を確認してください。リポジトリ本体のライセンスは [MIT License](LICENSE) です。
