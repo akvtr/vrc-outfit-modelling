@@ -10,6 +10,8 @@ fitted) picks the density range to compare with. --budget is the triangles this 
 the armholes, joints and folds has to be judged in the wireframe from render_views.py --wire.
 Quads, poles and long faces are reported but not judged. Good hand-made garments end folds in triangles
 and leave long faces between them, while an even all-quad grid can be the worse mesh.
+UV counts refer to triangles on the active layer. The texture painter expects one 0..1 tile.
+Overlap is sampled at pixel centers, so inspect narrow seams even when the count is zero.
 """
 import argparse
 import math
@@ -186,26 +188,32 @@ def check(name, uv_image, budget, body=None, kind="top"):
         report["uv"] = "missing"
         return report
     cover = np.zeros((UV_GRID, UV_GRID), dtype=np.uint16)
-    ratios, flipped = [], 0
+    ratios, flipped, collapsed, outside, invalid = [], 0, 0, 0, 0
     for face in mesh.faces:
         uv = np.array([loop[layer].uv for loop in face.loops])
+        if not np.isfinite(uv).all():
+            invalid += 1
+            continue
+        outside += int(uv.min() < 0 or uv.max() > 1)
         a, b = uv[1] - uv[0], uv[2] - uv[0]
         area = (a[0] * b[1] - a[1] * b[0]) / 2
+        if abs(area) < 1e-12:
+            collapsed += 1
+            continue
         flipped += area < 0
         if face.calc_area() > SLIVER_AREA:
             ratios.append(abs(area) / face.calc_area())
-        if abs(area) < 1e-12:
-            continue
         low = np.clip(np.floor(uv.min(0) * UV_GRID - 0.5).astype(int), 0, UV_GRID - 1)
         high = np.clip(np.ceil(uv.max(0) * UV_GRID).astype(int), 0, UV_GRID - 1)
         x, y = np.meshgrid(np.arange(low[0], high[0] + 1), np.arange(low[1], high[1] + 1))
         px, py = (x + 0.5) / UV_GRID - uv[0][0], (y + 0.5) / UV_GRID - uv[0][1]
         s, t = (px * b[1] - py * b[0]) / (2 * area), (a[0] * py - a[1] * px) / (2 * area)
         cover[y, x] += (s > 1e-6) & (t > 1e-6) & (s + t < 1 - 1e-6)
-    ratios = np.array(ratios) / np.median(ratios)
+    scale = np.percentile(np.array(ratios) / np.median(ratios), [5, 95]) if ratios else []
     report.update(uv_flipped=int(flipped), uv_overlap_pixels=int((cover > 1).sum()),
+                  uv_collapsed=collapsed, uv_outside=outside, uv_invalid=invalid,
                   uv_used=round(float((cover > 0).mean()), 3),
-                  uv_scale_5_95=[round(float(v), 2) for v in np.percentile(ratios, [5, 95])])
+                  uv_scale_5_95=[round(float(v), 2) for v in scale])
     if uv_image:
         image = bpy.data.images.new("uv", UV_GRID, UV_GRID)
         shade = np.ones((UV_GRID, UV_GRID, 4), dtype=np.float32)

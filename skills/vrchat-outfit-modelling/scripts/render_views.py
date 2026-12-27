@@ -1,16 +1,22 @@
 """Render fixed, repeatable orthographic views of a dressed avatar.
 
 blender -b FILE.blend --factory-startup --python-exit-code 1 --python render_views.py -- \
-    --focus Shirt --out DIR [--prefix stage2] [--show Shirt,Body_base] [--margin 1.35] [--texture color.png] [--wire]
+    --focus Shirt --out DIR [--prefix stage2] [--show Shirt,Body_base] [--margin 1.35] [--frame frame.json]
+    [--texture color.png] [--wire]
 
 The .blend is never saved. Avatars face -Y, as Unity-oriented FBX files do after import.
+--frame creates a JSON file from the focus object's world bounds and margin on first use.
+Reuse it across stages with the same world origin, units and pose. Existing frames override
+--margin and never auto-fit, so an enlarged garment may extend beyond the image.
 --wire draws the edges of the focused garment, to judge its topology.
 --texture switches from gray clay to a two-tone cel preview with that image on the focused garment.
 Judge shape in clay and painting in the cel preview; the final look still has to be checked in lilToon.
 """
 import argparse
+import json
 import math
 import os
+from pathlib import Path
 import sys
 
 import bpy
@@ -93,17 +99,36 @@ def world_bounds(item):
             Vector(max(c[i] for c in corners) for i in range(3)))
 
 
-def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tuple(VIEW_ANGLES), texture=None, wire=False):
+def framing(item, margin, frame):
+    create = frame is not None and not frame.exists()
+    if frame is not None and not create:
+        data = json.loads(frame.read_text(encoding="utf-8"))
+        center, scale = Vector(data["center"]), float(data["ortho_scale"])
+        print("FRAME loaded", frame)
+    else:
+        low, high = world_bounds(item)
+        center, scale = (low + high) / 2, max(high - low) * margin
+    if len(center) != 3 or not all(math.isfinite(v) for v in (*center, scale)) or scale <= 0:
+        raise ValueError("Expected a finite world center and positive orthographic scale")
+    if create:
+        frame.parent.mkdir(parents=True, exist_ok=True)
+        with frame.open("x", encoding="utf-8") as stream:
+            json.dump({"center": list(center), "ortho_scale": scale}, stream, indent=2)
+        print("FRAME created", frame)
+    return center, scale
+
+
+def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tuple(VIEW_ANGLES), texture=None, wire=False,
+                 frame=None):
     scene = bpy.context.scene
     if show:
         for item in scene.objects:
             if item.type == "MESH":
                 item.hide_render = item.name not in show
-    low, high = world_bounds(bpy.data.objects[focus])
-    center = (low + high) / 2
+    center, scale = framing(bpy.data.objects[focus], margin, frame)
     camera_data = bpy.data.cameras.new("PreviewCamera")
     camera_data.type = "ORTHO"
-    camera_data.ortho_scale = max(high - low) * margin
+    camera_data.ortho_scale = scale
     camera = bpy.data.objects.new("PreviewCamera", camera_data)
     scene.collection.objects.link(camera)
     scene.camera = camera
@@ -116,6 +141,9 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tup
     scene.render.film_transparent = False
     scene.render.image_settings.color_mode = "RGB"
     scene.render.resolution_x = scene.render.resolution_y = resolution
+    scene.render.resolution_percentage = 100
+    scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1
+    scene.render.use_border = False
     scene.render.image_settings.file_format = "PNG"
     if wire:
         show_wire(scene, bpy.data.objects[focus])
@@ -131,7 +159,8 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900, views=tup
         direction = Vector((math.sin(angle), -math.cos(angle), 0))
         camera.location = center + direction * CAMERA_DISTANCE
         camera.rotation_euler = (math.pi / 2, 0, angle)
-        path = os.path.join(out_dir, f"{prefix}_{name}.png")
+        # Blender resolves relative render paths against the drive root on Windows.
+        path = os.path.abspath(os.path.join(out_dir, f"{prefix}_{name}.png"))
         scene.render.filepath = path
         bpy.ops.render.render(write_still=True)
         paths.append(path)
@@ -145,9 +174,10 @@ if __name__ == "__main__":
     parser.add_argument("--prefix", default="view")
     parser.add_argument("--show", default="")
     parser.add_argument("--margin", type=float, default=1.35)
+    parser.add_argument("--frame", type=Path)
     parser.add_argument("--texture")
     parser.add_argument("--wire", action="store_true")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     shown = {name for name in options.show.split(",") if name}
     print("RENDERED", render_views(options.focus, options.out, options.prefix, shown, options.margin,
-                                   texture=options.texture, wire=options.wire))
+                                   texture=options.texture, wire=options.wire, frame=options.frame))

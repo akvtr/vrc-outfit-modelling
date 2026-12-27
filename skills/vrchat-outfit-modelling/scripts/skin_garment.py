@@ -6,6 +6,8 @@ blender -b details.blend --factory-startup --python-exit-code 1 --python skin_ga
     [--preserve-bones Swing_,Ribbon_]
 
 Run at Rest Pose with all body Shape Keys at 0.
+Apply non-Armature modifiers on a working copy first. A single existing
+Armature modifier targeting the body's rig is reused without resetting it.
 --preserve-bones: comma-separated prefixes of hand-painted garment groups on
 the body's working armature. Keep their exact weights, filling the remaining
 weight and influence slots from the body. Other groups are replaced.
@@ -165,6 +167,15 @@ def main():
     parser.add_argument("--out", required=True)
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     body, garment = bpy.data.objects[options.body], bpy.data.objects[options.garment]
+    # Samples use the base mesh. Evaluated geometry may have different vertices.
+    modifiers = [m.name for m in garment.modifiers if m.type != "ARMATURE"]
+    if modifiers:
+        parser.error(f"Apply non-Armature modifiers on a working copy first: {modifiers}")
+    if len(garment.modifiers) > 1:
+        parser.error("Use a single Armature modifier on the garment")
+    binding = garment.modifiers[0] if garment.modifiers else None
+    if not body.find_armature() or (binding and binding.object != body.find_armature()):
+        parser.error("The garment must bind to the body's working armature")
     preserved = ()
     if options.preserve_bones is not None:
         preserved = tuple(p.strip() for p in options.preserve_bones.split(","))
@@ -208,7 +219,7 @@ def main():
         garment.parent = armature
         garment.matrix_parent_inverse = body.matrix_parent_inverse
         garment.matrix_basis = body.matrix_basis
-        garment.modifiers.clear()
+    if not binding:
         garment.modifiers.new("Armature", "ARMATURE").object = armature
     names = [n for n in options.keys.split(",") if n]
     if names:

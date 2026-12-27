@@ -3,7 +3,17 @@
 blender -b skinned.blend --factory-startup --python-exit-code 1 --python check_poses.py -- \
     --body Body_base --garment Shirt --out DIR [--show Shirt,Body_base] [--key-prefix Shirt_]
     [--keys Breasts_big,Waist_slim] [--hide Chest_2_OFF,Spine_1_OFF] [--bones "{}.{}"]
-    [--separate-faces part:2,3]
+    [--separate-faces part:2,3] [--coverage-group UnderShirt] [--show-prefix Jacket=Jacket_] [--layers Jacket,Belt]
+
+--poses selects labels for both the baseline and each individual key at 1. An empty list skips
+the baseline and runs all seven poses per key. --no-render skips front-quarter and back images.
+List every visible mesh with --show. Other shown meshes follow --key-prefix, falling back to the
+unprefixed key. Repeat --show-prefix OBJECT=PREFIX for different key names. Check UNSYNCED lines.
+--coverage-group names a body vertex group expected to lie under this garment. Positive weights
+count as expected. UNMEASURED lists sample missed indices before --hide, independent of poke counts.
+INTERSECTIONS counts candidate body/garment face pairs, including hems and untracked skin but
+excluding body faces touching --hide vertices. --layers tests the target against each listed mesh
+from --show. LAYER pairs include intentional attachments. Inspect contact visually.
 
 --separate-faces takes a garment INT attribute on the FACE domain and comma-separated values.
 Tag the entire loose part, including trims, before posing. Keep mesh topology and face order fixed.
@@ -77,8 +87,9 @@ def evaluated(item):
     graph = bpy.context.evaluated_depsgraph_get()
     copy = item.evaluated_get(graph)
     data = copy.to_mesh()
-    points = np.array([item.matrix_world @ v.co for v in data.vertices])
-    normals = np.array([(item.matrix_world.to_3x3() @ v.normal).normalized() for v in data.vertices])
+    points = np.array([copy.matrix_world @ v.co for v in data.vertices])
+    normal_matrix = copy.matrix_world.to_3x3().inverted().transposed()
+    normals = np.array([(normal_matrix @ v.normal).normalized() for v in data.vertices])
     polygons = [tuple(p.vertices) for p in data.polygons]
     copy.to_mesh_clear()
     return points, normals, polygons
@@ -164,6 +175,33 @@ def moved_by(body, key):
     return offset > MOVED_DISTANCE
 
 
+def report_coverage(body, group_name, covered):
+    group = body.vertex_groups[group_name]
+    expected = {v.index for v in body.data.vertices
+                if any(g.group == group.index and g.weight > 0 for g in v.groups)}
+    if not expected:
+        raise ValueError(f"Empty coverage group: {group_name}")
+    missed = expected.difference(*covered.values())
+    print("EXPECTED", group_name, len(expected), "UNMEASURED", len(missed), "sample", sorted(missed)[:10])
+
+
+def shape_keys_for_pose(body, garment, shown, name, prefix, overrides):
+    keys = [body.data.shape_keys.key_blocks[name], garment.data.shape_keys.key_blocks[prefix + name]]
+    for other_name in sorted(shown - {body.name, garment.name}):
+        item = bpy.data.objects[other_name]
+        if item.type != "MESH":
+            continue
+        blocks = item.data.shape_keys.key_blocks if item.data.shape_keys else {}
+        key = blocks.get(overrides.get(other_name, prefix) + name)
+        if key is None and other_name not in overrides:
+            key = blocks.get(name)
+        if key is None:
+            print("UNSYNCED", other_name, name)
+        else:
+            keys.append(key)
+    return keys
+
+
 def report_hiding_keys(body, covered, marker):
     """Share of moved vertices under the main cloth. Even full coverage needs visual confirmation."""
     blocks = body.data.shape_keys.key_blocks
@@ -184,6 +222,9 @@ def main():
     parser.add_argument("--show", default="")
     parser.add_argument("--keys", default="")
     parser.add_argument("--key-prefix", default="")
+    parser.add_argument("--show-prefix", action="append", default=[], metavar="OBJECT=PREFIX")
+    parser.add_argument("--coverage-group")
+    parser.add_argument("--layers", default="")
     parser.add_argument("--hide", default="")
     parser.add_argument("--suggest-hide", default="", help="text shared by the body's hiding keys, e.g. _OFF")
     parser.add_argument("--separate-faces", metavar="ATTRIBUTE:ID,ID")
@@ -194,6 +235,24 @@ def main():
     body, garment = bpy.data.objects[options.body], bpy.data.objects[options.garment]
     armature = garment.find_armature()
     shown = {n for n in options.show.split(",") if n}
+    layers = {n for n in options.layers.split(",") if n}
+    if not layers <= shown - {body.name, garment.name} or any(bpy.data.objects[n].type != "MESH" for n in layers):
+        parser.error("--layers must name other meshes listed in --show")
+    overrides = {}
+    for spec in options.show_prefix:
+        obj, sep, prefix = spec.partition("=")
+        if not sep or obj not in shown - {body.name, garment.name}:
+            parser.error("--show-prefix requires another shown object and its prefix: OBJECT=PREFIX")
+        overrides[obj] = prefix
+    poses = [n for n in options.poses.split(",") if n]
+    if set(poses) - POSES.keys():
+        parser.error(f"Unknown pose. Choose from {', '.join(POSES)}")
+    # Coverage must come from the neutral pose, even if the file was saved mid-preview.
+    reset(armature)
+    bpy.context.view_layer.update()
+    for item in (body, garment):
+        if evaluated(item)[2] != [tuple(face.vertices) for face in item.data.polygons]:
+            raise ValueError(f"Measurement requires unchanged topology and face order: {item.name}")
     outer = outer_polygons(body, garment)
     separate = separate_faces(garment, options.separate_faces) if options.separate_faces else set()
     regions = {"POSE": [i for i in outer if i not in separate]}
@@ -203,6 +262,8 @@ def main():
         raise ValueError("Each measurement region needs outward-facing cloth faces")
     covered = covered_vertices(body, garment, outer, separate)
     print("COVERED", len(covered["POSE"]))
+    if options.coverage_group:
+        report_coverage(body, options.coverage_group, covered)
     openings = {"POSE": opening_vertices(garment)}
     if separate:
         print("SEPARATE COVERED", len(covered["SEPARATE"]))
@@ -216,35 +277,55 @@ def main():
     if options.suggest_hide:
         report_hiding_keys(body, covered["POSE"], options.suggest_hide)
     body_keys = body.data.shape_keys.key_blocks if body.data.shape_keys else {}
+    hidden = np.zeros(len(body.data.vertices), dtype=bool)
     for name in (n for n in options.hide.split(",") if n):
         # Collapsed skin sits deep inside the body, where the nearest cloth face means nothing.
-        hidden = moved_by(body, body_keys[name])
-        for region in regions:
-            covered[region] = [index for index in covered[region] if not hidden[index]]
+        hidden |= moved_by(body, body_keys[name])
         body_keys[name].value = 1
+    for region in regions:
+        covered[region] = [index for index in covered[region] if not hidden[index]]
+        print(region, "TRACKED", len(covered[region]))
+    visible_faces = [tuple(face.vertices) for face in body.data.polygons
+                     if not any(hidden[i] for i in face.vertices)]
 
-    def examine(label, view_names):
+    def examine(label):
         points, _, _ = evaluated(body)
         cloth, _, faces = evaluated(garment)
+        fabric = BVHTree.FromPolygons([Vector(p) for p in cloth], faces)
+        for name in sorted(layers):
+            vertices, _, polygons = evaluated(bpy.data.objects[name])
+            if not polygons:
+                print("LAYER", label, name, "UNMEASURED: no faces")
+                continue
+            other = BVHTree.FromPolygons([Vector(p) for p in vertices], polygons)
+            pairs = set(other.overlap(fabric))
+            print("LAYER", label, name, len(pairs), "garment faces", sorted({j for _, j in pairs})[:10])
+        # Face pairs catch edge crossings that nearest-face tests on covered vertices miss.
+        if visible_faces:
+            skin = BVHTree.FromPolygons([Vector(p) for p in points], visible_faces)
+            pairs = set(skin.overlap(fabric))
+            print("INTERSECTIONS", label, len(pairs), "garment faces", sorted({j for _, j in pairs})[:10])
+        else:
+            print("INTERSECTIONS", label, "UNMEASURED: no visible body faces")
         for region, indices in regions.items():
             if not covered[region]:
                 print(region, label, "UNMEASURED: no covered vertices")
                 continue
             print(region, label, measure(points, cloth, faces, indices, covered[region], openings[region]))
         if not options.no_render:
-            render_views(options.garment, options.out, label, shown, 1.6, 600, view_names)
+            render_views(options.garment, options.out, label, shown, 1.6, 600, ("front_quarter", "back"))
 
-    for label in (n for n in options.poses.split(",") if n):
+    for label in poses:
         apply_pose(armature, POSES[label], options.bones)
-        examine(label, ("front_quarter", "back"))
+        examine(label)
     for name in (n for n in options.keys.split(",") if n):
-        pairs = (body_keys[name], garment.data.shape_keys.key_blocks[options.key_prefix + name])
-        for key in pairs:
+        keys = shape_keys_for_pose(body, garment, shown, name, options.key_prefix, overrides)
+        for key in keys:
             key.value = 1
-        for label in ("rest", "arms_down", "bend"):
+        for label in poses or POSES:
             apply_pose(armature, POSES[label], options.bones)
-            examine(f"{name}_{label}", ("front_quarter",) if label == "rest" else ())
-        for key in pairs:
+            examine(f"{name}_{label}")
+        for key in keys:
             key.value = 0
 
 

@@ -5,7 +5,7 @@
 """Paint a cel-style texture set from the data exported by sculpt_folds.py.
 
 uv run paint_garment.py --data paint.npz --paint paint.json --out Garment_Color.png [--size 1024] [--maps]
-    [--guide] [--check-art generated.jpg]
+    [--guide] [--check-art generated.jpg] [--baked-normal Garment_Bake.png]
 
 Everything is evaluated per texel in world space, so lines keep their width across UV seams.
 paint.json (lengths in metres, colors as #RRGGBB; pairs are [begin, full] thresholds):
@@ -33,6 +33,10 @@ plain background, and X_Guide.png, one color per part. "names": {"0": "FRONT"} i
 smaller than the color, so run both at once, for example 4096 for the color and 2048 for the maps:
   X_Normal (folds the mesh misses, seams, knit relief), X_ShadowColor (deeper, hue-shifted colors),
   X_AO (shadow border mask), X_Foil (metal print mask), X_Knit (tileable jersey detail normal)
+--maps --baked-normal X_Bake.png uses a Blender tangent-space (+Y, Non-Color) RGB or RGBA PNG,
+exactly --size square, baked onto the final UVs after mesh edits. Include all intended folds in
+the high mesh. This replaces the procedural fold normals and reorients only the paint relief
+over the bake. Keep the bake separate from the generated maps, especially X_Normal.png.
 """
 import argparse
 import json
@@ -158,6 +162,27 @@ def pack_normal(slope_x, slope_y):
     return normal / np.linalg.norm(normal, axis=2, keepdims=True) * 0.5 + 0.5
 
 
+def reorient_relief(path, covered, slope_x, slope_y):
+    """Rotate tangent-space relief from +Z onto the baked normal at each covered texel."""
+    with Image.open(path) as bake:
+        if bake.format != "PNG" or bake.mode not in ("RGB", "RGBA") or bake.size != covered.shape[::-1]:
+            raise ValueError(f"Expected an RGB/RGBA normal PNG at {len(covered)} x {len(covered)}: {path}")
+        base = np.asarray(bake)[covered, :3].astype(np.float32) / 127.5 - 1
+    invalid = base[:, 2] < -0.01
+    if invalid.any():
+        # A close fold may pick up the opposite surface even when most of the bake looks fine.
+        y, x = np.unravel_index(np.flatnonzero(covered)[invalid.argmax()], covered.shape)
+        raise ValueError(f"Bake contains {invalid.sum()} back-facing or empty texels inside UV islands. "
+                         f"First pixel from top left: ({x}, {y}). Check cage and UVs.")
+    base /= np.linalg.norm(base, axis=1, keepdims=True)
+    # Reoriented normal mapping uses the shortest rotation from +Z to the base.
+    # The detail vector is reflected in XY, so the two negated slopes become positive.
+    base[:, 2] += 1
+    detail = np.column_stack((slope_x, slope_y, np.ones_like(slope_x)))
+    result = base * (np.sum(base * detail, axis=1) / base[:, 2])[:, None] - detail
+    return result / np.linalg.norm(result, axis=1, keepdims=True) * 0.5 + 0.5
+
+
 def knit_normal():
     """Interlocking V stitches of jersey; wraps at every border so it can be tiled."""
     v, u = np.mgrid[0:KNIT_SIZE, 0:KNIT_SIZE] / KNIT_SIZE * KNIT_STITCHES
@@ -226,13 +251,18 @@ def write_maps(options, data, covered, triangle, weight, position, normal, part,
     area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
     first, second = chart[:, 1] - chart[:, 0], chart[:, 2] - chart[:, 0]
     texel = np.sqrt(area / np.maximum(np.abs(first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]), 1e-12)) / size
-    fold_x, fold_y = fold_slopes(data, triangle, weight, position, normal)
     bumps = spread(relief / 1000)
     down, across = np.gradient(bumps)
-    on_shell = np.isin(part, shell)
-    slope_x = across[covered] / texel + fold_x * on_shell
-    slope_y = -down[covered] / texel + fold_y * on_shell
-    save(stem + "_Normal.png", pack_normal(spread(slope_x), spread(slope_y)))
+    slope_x = across[covered] / texel
+    slope_y = -down[covered] / texel
+    if options.baked_normal:
+        normals = spread(reorient_relief(options.baked_normal, covered, slope_x, slope_y))
+    else:
+        fold_x, fold_y = fold_slopes(data, triangle, weight, position, normal)
+        on_shell = np.isin(part, shell)
+        normals = pack_normal(spread(slope_x + fold_x * on_shell), spread(slope_y + fold_y * on_shell))
+    save(stem + "_Normal.png", normals)
+    del normals
     deeper = shadow_color(image)
     gray = deeper.mean(1, keepdims=True)
     save(stem + "_ShadowColor.png", spread(gray + (deeper - gray) * SHADOW_SATURATION))
@@ -249,11 +279,20 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--size", type=int)
     parser.add_argument("--maps", action="store_true")
+    parser.add_argument("--baked-normal", help="tangent-space +Y bake to combine with paint relief in --maps")
     parser.add_argument("--guide", action="store_true")
     parser.add_argument("--check-art")
     options = parser.parse_args()
     if (options.maps or options.guide or options.check_art) and not options.out.endswith("_Color.png"):
         parser.error("--maps, --guide and --check-art need --out to end in _Color.png")
+    if options.baked_normal:
+        if not options.maps or options.check_art:
+            parser.error("--baked-normal requires --maps without --check-art")
+        stem = options.out[:-len("_Color.png")]
+        for suffix in ("Normal", "ShadowColor", "AO", "Foil", "Knit"):
+            output = f"{stem}_{suffix}.png"
+            if os.path.exists(output) and os.path.samefile(options.baked_normal, output):
+                parser.error(f"--baked-normal would be overwritten by {output}")
     folder = os.path.dirname(os.path.abspath(options.paint))
     # The file holds fold records as objects; only load data you exported yourself.
     data = np.load(options.data, allow_pickle=True)
