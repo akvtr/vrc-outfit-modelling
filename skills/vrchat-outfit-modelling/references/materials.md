@@ -47,6 +47,8 @@
 
 1. `sculpt_folds.py --garments Top,Jacket --body Body_base --export-only --data build/paint.npz` でUV・法線・タンジェント・接触遮蔽・部品境界曲線を書き出す（補助シワを足す場合のみ `--design config/design.json --out blend/04_folded.blend` を使用し、実行後に `check_mesh.py --strict` を再確認）。
 2. `bake_maps.py --low Top,Jacket --high Top_High,Jacket_High --body Body_base --out-dir build/bakes --prefix Outfit --size 2048` で見本からNormal・AO・Curvatureを焼く。
+   - 黒い縞がAO単体にも出る場合、同じ素体・解像度・遮蔽距離で `--maps ao --ao-source low --prefix OutfitLow` を追加して別名で焼く。見本と投影先が近接する箇所で、実際の谷や接触部に対応しない影が消えるか、必要な陰影まで失われないかを見比べる。
+   - 直接ベイクを採用したら、後続の `--baked-ao` に `OutfitLow_BakedAO.png` を指定し、Colorと関連マップを再生成する。NormalとCurvatureは見本からの投影を維持する。両方で異常が残れば、面の交差・法線・UVの重複を再点検する。
 3. 必要に応じて [画像生成と代替手順](image-generation.md) で原画・柄・MatCapを用意する。
 4. `uv run paint_garment.py --data build/paint.npz --paint config/paint.json --out build/textures/Outfit_Color.png --size 1024 --baked-normal build/bakes/Outfit_BakedNormal.png --baked-ao build/bakes/Outfit_BakedAO.png` で試作し、問題なければ最終解像度（2048〜4096px、VRAMは [limits.md](limits.md#2-テクスチャvramの概算式段階4での事前チェック用) で確認）でColorと `--maps` を出力する。
 5. 縫い線・ステッチの継ぎ目（UVシーム両側の幅一致）、柄の縦横比（基準線からの距離と比率）、遠景での色面視認性、近景での縫製細部を確認し、[lilToonとモバイル質感](liltoon.md)（PBR案件はターゲットエンジン）へ進む。

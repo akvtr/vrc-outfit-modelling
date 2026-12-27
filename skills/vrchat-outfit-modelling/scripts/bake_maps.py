@@ -4,7 +4,11 @@ blender -b FILE.blend --factory-startup --disable-autoexec --python-exit-code 1 
     --low Top,Jacket [--high Top_High,Jacket_High] [--cage Top_Cage,Jacket_Cage] \
     --out-dir DIR --prefix Outfit [--body Body_base] [--size 2048] [--samples 32] \
     [--extrusion 0.015] [--ray-distance 0.03] [--ao-distance 0.12] [--margin 16] \
-    [--normal-orientation opengl|directx] [--device CPU|GPU] [--maps normal,ao,curvature]
+    [--normal-orientation opengl|directx] [--device CPU|GPU] [--maps normal,ao,curvature] [--ao-source low]
+
+By default AO projects from --high when supplied. Use --ao-source low to bake AO directly
+on the target with the optional body, without projecting from the high mesh or cage.
+Normal and curvature still use the original projection.
 
 Nothing in the .blend is saved. Ensures OBJECT mode before selection/baking.
 Each (high, low) pair is baked in isolation onto a clean buffer and composited onto the shared UV
@@ -323,6 +327,8 @@ def main():
     parser.add_argument("--extrusion", type=float, default=0.015)
     parser.add_argument("--ray-distance", type=float, default=0.03)
     parser.add_argument("--ao-distance", type=float, default=0.12)
+    parser.add_argument("--ao-source", choices=("auto", "low"), default="auto",
+                        help="Use low to avoid projection artifacts from overlapping surfaces")
     parser.add_argument("--margin", type=int, default=16)
     parser.add_argument("--normal-orientation", choices=("opengl", "directx"), default="opengl")
     parser.add_argument("--device", choices=("CPU", "GPU"), default="CPU")
@@ -375,8 +381,11 @@ def main():
             outputs.append(path)
 
     if "ao" in wanted:
+        # A projected source and its target can occlude each other in tight folds.
+        ao_triples = triples if options.ao_source == "auto" else [(None, low, None) for _, low, _ in triples]
+        print("AO_SOURCE", "high" if ao_triples and ao_triples[0][0] is not None else "low")
         ao_rgb, ao_cov, used_device = bake_pass(
-            triples, body, options.size, options.samples, options.extrusion,
+            ao_triples, body, options.size, options.samples, options.extrusion,
             options.ray_distance, options.ao_distance, "ao", options.normal_orientation, options.device,
         )
         path = os.path.join(out_dir, f"{options.prefix}_BakedAO.png")

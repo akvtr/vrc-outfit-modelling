@@ -153,6 +153,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 詳細は [素材設計](references/materials.md) と [lilToonとモバイル質感](references/liltoon.md) を参照する。
 
 1. **高密度からのベイク**: `bake_maps.py --low ... --high ... --body ... --out-dir build/bakes --prefix Outfit --normal-orientation opengl` で `*_BakedNormal.png`、`*_BakedAO.png`、`*_Curvature.png` を出力する（パーツ隔離ベイクにより着脱可能な上着の影が内層へ焼き付かない）。Unreal/DirectX向けは `--normal-orientation directx`。四角面の対角線陰影ズレを避けたい場合は三角化確定後にBake＆Exportする。
+   - 色に合成する前にAOを単独で確認する。ひだに沿わない黒い縞や斑点があれば、[素材設計](references/materials.md) に従い `--ao-source low` と比較し、採用した条件を記録する。
 2. **描画データ出力（＋必要時のみ補助シワ）**: `sculpt_folds.py --garments ... [--body ...] --export-only --data build/paint.npz` を実行する。補助シワを足す場合のみ `--design` を渡し、変形後に段階3-Bの `check_mesh.py --strict` を再実行する。
 3. **色・マップ生成**:
    - 衣装は確定UVに合わせた手描き用ガイドと、色替え・加筆ができる編集データを残す（[素材設計](references/materials.md)）。

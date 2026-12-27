@@ -554,7 +554,26 @@ def main():
         assert (bake_dir / "Test_BakedNormal.png").exists()
         assert (bake_dir / "Test_BakedAO.png").exists()
         assert (bake_dir / "Test_Curvature.png").exists()
-        print("PASS bake_maps.py (Normal + AO + Curvature)")
+        assert "AO_SOURCE high" in out
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "bake_maps.py",
+                        ["--low", "InnerTop", "--high", "HighTop", "--body", "Body_base",
+                         "--ao-source", "low", "--out-dir", bake_dir, "--prefix", "Direct",
+                         "--size", "128", "--samples", "4"]),
+            label="bake_direct_ao_with_projected_normals",
+        )
+        assert "AO_SOURCE low" in out
+        # The high mesh must not affect direct AO, even in a combined bake.
+        run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "bake_maps.py",
+                        ["--low", "InnerTop", "--body", "Body_base", "--maps", "ao",
+                         "--out-dir", bake_dir, "--prefix", "LowOnly", "--size", "128", "--samples", "4"]),
+            label="bake_low_only_reference",
+        )
+        assert (bake_dir / "Direct_BakedAO.png").read_bytes() == (bake_dir / "LowOnly_BakedAO.png").read_bytes()
+        for suffix in ("BakedNormal", "Curvature"):
+            assert (bake_dir / f"Direct_{suffix}.png").read_bytes() == (bake_dir / f"Test_{suffix}.png").read_bytes()
+        print("PASS bake_maps.py (projected Normal + Curvature, projected and direct AO)")
 
         # 7. sculpt_folds.py (--export-only) + paint_garment.py (uv run: Color + --maps --pbr + --guide)
         npz_path = tmp_path / "paint.npz"
