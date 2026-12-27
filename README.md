@@ -34,12 +34,11 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 - Blender 5.3.1
 - Unity 2022.3.22f1、VRChat SDK Avatars 3.10.5
 - Modular Avatar 1.18.7、lilToon 2.3.4
-- [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`(Skillから参照します)
 - [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
 - 新規デザインと原画の画像生成にはCodexを優先し、代替にAntigravityの `agy` を使えます。[生成例と画像を用意できない場合の進め方](skills/vrchat-outfit-modelling/references/image-generation.md)を参照してください。
 - 対象アバターのデータ(このリポジトリには含みません)
 
-Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。
+Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。アバター検査・上限基準とBlender安全作業ガイドは`skills/vrchat-outfit-modelling/`内に同梱しているため、外部Skillの追加インストールは不要です。
 
 ## インストール
 
@@ -65,10 +64,11 @@ blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vr
 
 ```
 skills/vrchat-outfit-modelling/
-├── SKILL.md      # 制作手順
-├── references/   # 面の割り方、画像生成、揺れものの設定と検証
-├── avatars/      # アバターごとの実測値とひな形
-└── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し
+├── SKILL.md                 # 制作手順
+├── THIRD_PARTY_NOTICES.md   # 同梱ファイルのライセンス表記
+├── references/              # 面の割り方、画像生成、揺れもの、アバター制作・上限、Blender安全作業
+├── avatars/                 # アバターごとの実測値とひな形
+└── scripts/                 # 計測、全体検査、シワ、テクスチャ、ウェイト転送、確認、書き出し
 ```
 
 ## 利用規約について
@@ -78,3 +78,5 @@ skills/vrchat-outfit-modelling/
 ## ライセンス
 
 [MIT License](LICENSE)です。対象はこのリポジトリの内容だけで、アバターのモデルデータには及びません。
+
+同梱している `references/vrchat-avatar-blender-guide.md`、`references/limits.md`、`references/blender-mcp-workflow-safety.md`、`scripts/inspect_avatar.py` は、[YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)(MIT License)の `vrchat-avatar-blender-guide` と `blender-mcp-workflow-safety` を組み込んだものです。著作権表示とライセンス全文は[THIRD_PARTY_NOTICES.md](skills/vrchat-outfit-modelling/THIRD_PARTY_NOTICES.md)に記載しています。

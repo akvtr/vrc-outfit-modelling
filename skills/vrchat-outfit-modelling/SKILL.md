@@ -1,6 +1,6 @@
 ---
 name: vrchat-outfit-modelling
-description: 既存のVRChatアバターに着せる衣装をBlenderで制作・修正し、Unityで着用確認する。服のデザイン、型紙、シルエット、シワ造形、リトポロジー、UV、質感、ウェイト、体型用Shape Keys、貫通修正、FBX書き出し、Modular Avatarでの着せ付けに使う。「PlumにTシャツを作って」「しゃがむとスカートを脚が突き抜ける」などが対象。アバター本体はvrchat-avatar-blender-guide、指輪や帽子などの小物はvrchat-accessory-modelingを使う。
+description: 既存のVRChatアバターに着せる衣装をBlenderで制作・修正し、Unityで着用確認する。服のデザイン、型紙、シルエット、シワ造形、リトポロジー、UV、質感、ウェイト、体型用Shape Keys、貫通修正、FBX書き出し、Modular Avatarでの着せ付けに使う。「PlumにTシャツを作って」「しゃがむとスカートを脚が突き抜ける」などが対象。アバター本体の新規制作や指輪・帽子などの単体小物制作は対象外（アバター全体検査・上限基準とBlender安全作業手順は同梱のリファレンスとスクリプトを使う）。
 ---
 
 # VRChat衣装制作
@@ -15,7 +15,7 @@ description: 既存のVRChatアバターに着せる衣装をBlenderで制作・
 
 ## データの保全と作業記録
 
-1. 元のFBX・`.blend`のハッシュを読み込み前に記録する。複製で作業し、初回保存後と完了時に原本のハッシュを照合する。既存のUnityプロジェクトも複製する。バックアップと変更範囲は `blender-mcp-workflow-safety` に従う。
+1. 元のFBX・`.blend`のハッシュを読み込み前に記録する。複製で作業し、初回保存後と完了時に原本のハッシュを照合する。既存のUnityプロジェクトも複製する。バックアップと変更範囲、Blender MCP/CLIの安全な操作手順は [Blender安全作業ガイド](references/blender-mcp-workflow-safety.md) に従う。
 2. `work/` の衣装別フォルダで `01_base.blend`、`02_blockout.blend`、`03A_high.blend`、`03B_game.blend` のように段階を分ける。見本、検査用の複製、書き出す衣装を識別できる名前にする。撮影画像とログは試行ごとに分ける。
 3. 購入データやそれが写った画像を外部の画像生成サービスへ送らない。送る画像は自作の衣装だけ。確認画像では素体を単色にし、露出する部分に仮の服を着せる。配布物から素体、仮の服、検査用オブジェクト、元ファイルのパスを除く。
 4. 作業記録には採用画像、変更しない特徴、寸法の根拠、表示を切り替える単位、対応体型・姿勢、対象環境と予算、承認時のファイル・画像、残件を残す。実測・資料の指定・制作上の仮定を区別する。
@@ -31,7 +31,7 @@ description: 既存のVRChatアバターに着せる衣装をBlenderで制作・
 
 - `avatars/<avatar>.md` の測定元・規約・上限を確認する。対象が異なるときは `measure_avatar.py` で再測定する。未登録なら [ひな形](avatars/_template.md)を写し、実測か出典のある値だけを書き、不明点は「未確認」とする。
 - 複製で向き、単位、Rest Pose、Armature、左右のボーン名、体型と素体非表示のShape Keysを確認する。同梱の姿勢検査は正面が−YのTポーズを想定する。異なる場合は複製で軸や姿勢を合わせるか検査を調整し、元の骨格を変えない。
-- `vrchat-avatar-blender-guide` の上限と `inspect_avatar.py` で着替え後のアバター全体を確認する。衣装に残る三角形数を全パーツに配分する。付属衣装は面の使い方、輪郭、影色、線幅の比較対象にする。
+- [アバター上限と名前](references/limits.md)、[アバター制作ガイド](references/vrchat-avatar-blender-guide.md)、および `scripts/inspect_avatar.py` で着替え後のアバター全体を確認する。衣装に残る三角形数を全パーツに配分する。付属衣装は面の使い方、輪郭、影色、線幅の比較対象にする。
 - 肩先、胸囲、腰、手首などの基準点を取り、部位ごとに丈・幅・ゆとりの目標と許容差を決める。デザイン画のピクセルをそのまま実寸に換算しない。
 
 ## 2　シルエットを承認する
@@ -181,6 +181,7 @@ description: 既存のVRChatアバターに着せる衣装をBlenderで制作・
 | ファイル | 使う目的 |
 |---|---|
 | `scripts/measure_avatar.py` | 軸、単位、ボーン、メッシュ、Shape Keysの実測 |
+| `scripts/inspect_avatar.py` | 着替え後のアバター全体の面数・ランク・ウェイト・リンク切れ等の読み取り専用検査 |
 | `scripts/render_views.py` | 4方向の粘土色・セル調・ワイヤー撮影 |
 | `scripts/check_mesh.py` | トポロジー、密度、三角形数、自己交差、UV検査 |
 | `scripts/sculpt_folds.py` | 補助シワの造形と描画用データの出力 |
