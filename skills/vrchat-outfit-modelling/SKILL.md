@@ -118,12 +118,12 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 1. **リトポロジー**: 開口部・縫い目 → 関節（肘/膝は外側3・内側2、脇は肩側多め・脇下2本以上） → 主なシワ山谷 → 膨らみ → 平坦部の順に面を張る。胸部は身頃・層ごとに密着とゆとりの範囲を読み、[断面に合う面の流れ](references/topology.md#胸部の面の流れ)を選ぶ。ハードサーフェスは面取り・サポートエッジ・Weighted Normalsを整える。
 2. **縁・裏地・法線・Modifier**: 閉じ気味の服は縁を約1cm内側へ表沿いに折り返し、内側が大きく見える服は低密度裏地か両面描画の条件を決める。段差の境目のみSharpにし、折り返し外周は滑らかに保つ。Armature以外のModifierは作業コピーでApplyする。**ハードエッジ（Sharp Edge）には必ずUVシームを入れてアイランドを分割する**（Bake時の黒筋防止）。
 3. **形状照合**: `compare_shape.py --reference High --garment Low` で双方向距離（`p95_mm`, `max_mm`）を測り、同構図の粘土画像と見本を比較する。初期目安：密着服 `p95 ≤ 1.0mm`、標準服 `p95 ≤ 2.5mm`、ハードサーフェス `p95 ≤ 0.5mm`（構造差や折り返しは別枠記録）。
-4. **UV設計・展開**: `Mark Seam` + `Unwrap`、帯状パーツは `Follow Active Quads`、箱型硬質は `Cube Project` を使い、最終UVに `Smart UV Project` は使わない。`Average Islands Scale` で密度をそろえ、主面は正立、余白は2048pxで8〜16px（最小4px）以上、単一0–1空間へ収める。面属性 `uv_part` を付与し、例外的な重複・ミラーUVは `uv_reuse`（`1`=重複、`2`=Bake用U+1オフセット）で明示する。
+4. **UV設計・展開**: `Mark Seam` + `Unwrap`、衣装は手描きしやすい型紙状のまとまりを優先し、直線で描きたい等幅の帯に限り `Follow Active Quads`、箱型硬質は `Cube Project` を使い、最終UVに `Smart UV Project` は使わない。`Average Islands Scale` で密度をそろえ、主面は正立、余白は2048pxで8〜16px（最小4px）以上、単一0–1空間へ収める。面属性 `uv_part` を付与し、例外的な重複・ミラーUVは `uv_reuse`（`1`=重複、`2`=Bake用U+1オフセット）で明示する。
 5. **自動＆視覚検査**:
    - `check_mesh.py --garments ... --kinds ... --body ... --budget ... --tex-size 2048 [--shared-uv] [--allow-uv-reuse] --strict --json-out mesh_check.json`
    - `render_views.py --wire` および `render_views.py --face-orientation`（青＝表、赤＝裏）で4方向・寄りを撮影し、[ワイヤーフレームへの問い](references/topology.md#ワイヤーフレームへの問い) を確認する。
    - `diagnose_topology.py --folds --highlight-defects` で境界・引き伸ばし・自己交差・非多様体箇所を確認する。
-- **Pass条件**: `check_mesh.py --strict` のHard Failが0、ワイヤー・表裏・形状比較に破綻なし、`03B_game.blend` 保存。
+- **Pass条件**: `check_mesh.py --strict` のHard Failが0、ワイヤー・表裏・形状比較に破綻なし、衣装はUV上で試し描きした柄・縁取りを着用状態で確認済み、`03B_game.blend` 保存。
 
 ---
 
@@ -134,6 +134,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 1. **高密度からのベイク**: `bake_maps.py --low ... --high ... --body ... --out-dir DIR --prefix Outfit --normal-orientation opengl` で `*_BakedNormal.png`、`*_BakedAO.png`、`*_Curvature.png` を出力する（パーツ隔離ベイクにより着脱可能な上着の影が内層へ焼き付かない）。Unreal/DirectX向けは `--normal-orientation directx`。四角面の対角線陰影ズレを避けたい場合は三角化確定後にBake＆Exportする。
 2. **描画データ出力（＋必要時のみ補助シワ）**: `sculpt_folds.py --garments ... [--body ...] --export-only --data paint.npz` を実行する。補助シワを足す場合のみ `--design` を渡し、変形後に段階3-Bの `check_mesh.py --strict` を再実行する。
 3. **色・マップ生成**:
+   - 衣装は確定UVに合わせた手描き用ガイドと、色替え・加筆ができる編集データを残す（[素材設計](references/materials.md)）。
    - 原画・柄・MatCapが必要な場合は [画像生成と代替手順](references/image-generation.md) で用意する。
    - `uv run paint_garment.py --data paint.npz --paint paint.json --out Outfit_Color.png --baked-normal Outfit_BakedNormal.png --baked-ao Outfit_BakedAO.png` でColorを作り、`--maps` で `_Normal`（BakedNormalと縫い目凹凸のみRNM合成、補助シワ法線は二重適用しない）、`_ShadowColor`、`_AO`、`_MatCapMask`（または `_Foil`）、必要時 `--knit` / `--pbr`（`_Roughness`, `_Metallic`） / `outline_mask` を出す。
    - 1024pxで試し、最終は2048〜4096px（モバイルはVRAM上限に合わせ調整）。
