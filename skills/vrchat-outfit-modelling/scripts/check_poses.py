@@ -19,6 +19,7 @@ Each candidate records the body vertex, nearest evaluated garment face, signed d
 and nearest opening-zone vertex (null outside the zone). The face and opening may belong
 to different panels. Compare indices only with unchanged topology and ordering.
 
+--coverage-group reports expected body vertices missed by automatic coverage.
 --probe-group measures a fixed body vertex group (positive weights) against all outward faces,
 in addition to the automatic regions. Keep body topology and index order unchanged. PROBE also
 excludes vertices moved by --hide. Its counts can overlap POSE and SEPARATE; do not add them.
@@ -241,6 +242,16 @@ def active_keys(item):
     return {key.name: key.value for key in keys.key_blocks[1:] if key.value and not key.mute}
 
 
+def report_coverage(body, group_name, covered):
+    group = body.vertex_groups[group_name]
+    expected = {v.index for v in body.data.vertices
+                if any(g.group == group.index and g.weight > 0 for g in v.groups)}
+    if not expected:
+        raise ValueError(f"Empty coverage group: {group_name}")
+    missed = expected.difference(*covered.values())
+    print("EXPECTED", group_name, len(expected), "UNMEASURED", len(missed), "sample", sorted(missed)[:10])
+
+
 def key_targets(parser, options, body, garment, peers):
     names = [n for n in options.keys.split(",") if n]
     targets = {name: {body: name, garment: options.key_prefix + name} for name in names}
@@ -285,6 +296,7 @@ def main():
     parser.add_argument("--key-prefix", default="")
     parser.add_argument("--hide", default="")
     parser.add_argument("--suggest-hide", default="", help="text shared by the body's hiding keys, e.g. _OFF")
+    parser.add_argument("--coverage-group", help="Report expected body vertices missed by automatic coverage")
     parser.add_argument("--probe-group")
     parser.add_argument("--separate-faces", metavar="ATTRIBUTE:ID,ID")
     parser.add_argument("--bones", default="{}.{}")
@@ -333,6 +345,8 @@ def main():
             region = "SEPARATE" if face.index in separate else "POSE"
             region_vertices[region].update(face.vertices)
         openings = {region: sorted(edges & vertices) for region, vertices in region_vertices.items()}
+    if options.coverage_group:
+        report_coverage(body, options.coverage_group, covered)
     if options.probe_group:
         group = body.vertex_groups.get(options.probe_group)
         if group is None:

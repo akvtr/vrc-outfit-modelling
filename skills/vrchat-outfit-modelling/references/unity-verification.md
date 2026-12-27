@@ -4,7 +4,7 @@
 
 ## バッチで確認できる範囲
 
-`OutfitCheck.cs` は任意の簡易検査に使う。FBXを入力するとプレビューMaterialでPrefabを作り、先頭のSkinnedMeshRendererにBlendshape Syncを追加する。ビルド時のボーン・ウェイト確認と体型撮影も先頭メッシュが対象。体型撮影では素体と衣装の値を別々に直接変更する。`-play 1` はAnimatorを無効にした状態でPhysBoneを動かす。必要な確認結果がすでにそろっていればこの実行は省く。
+`OutfitCheck.cs` は任意の簡易検査に使う。FBXを入力するとプレビューMaterialでPrefabを作り、対象の各SkinnedMeshRendererにBlendshape Syncを追加する。ビルド時のボーン・ウェイト確認と体型撮影では、全パーツが対象に含まれたかログと画像を照合する。体型撮影では素体と衣装の値を別々に直接変更する。`-play 1` はAnimatorを無効にした状態でPhysBoneを動かす。必要な確認結果がすでにそろっていればこの実行は省く。
 
 使う場合はエディタで開いていない複製で実行し、今回の `OUTFIT RESULT ok` と撮影画像を照合する。手調整したMaterial、同期やPhysBoneを再検査するときは、設定済みPrefabを入力にする。
 

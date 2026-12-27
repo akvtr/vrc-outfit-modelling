@@ -389,6 +389,13 @@ def paint_texture(options, data, paint, folder, size, maps):
     baked_normal_path = resolve_optional_path(options.baked_normal, "baked_normal", paint, folder)
     baked_ao_path = resolve_optional_path(options.baked_ao, "baked_ao", paint, folder)
     baked_normal_ts = None
+    if maps:
+        stem = options.out[:-len("_Color.png")]
+        for source in (baked_normal_path, baked_ao_path):
+            for suffix in ("_Normal.png", "_AO.png", "_ShadowColor.png", "_Foil.png", "_Knit.png", "_OutlineWidthMask.png"):
+                output = stem + suffix
+                if source and os.path.exists(output) and os.path.samefile(source, output):
+                    raise ValueError(f"Keep baked inputs separate from generated maps: {output}")
     if baked_normal_path:
         raw_n = read_map_resized(baked_normal_path, size, "RGB")[covered] * 2.0 - 1.0
         raw_len = np.linalg.norm(raw_n, axis=1, keepdims=True)

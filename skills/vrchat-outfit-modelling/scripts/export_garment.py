@@ -24,8 +24,11 @@ import sys
 import bpy
 import numpy as np
 
+from mathutils.kdtree import KDTree
+
 POSITION_TOLERANCE = 1e-4
-WEIGHT_TOLERANCE = 0.01
+WEIGHT_TOLERANCE = 1e-5
+UV_TOLERANCE = 1e-5
 
 
 def describe(garment):
@@ -41,39 +44,85 @@ def describe(garment):
     keys = {}
     if data.shape_keys:
         blocks = data.shape_keys.key_blocks
+        basis = world(blocks[0].data)
         for key in blocks[1:]:
-            keys[key.name] = float(np.linalg.norm(world(key.data) - world(blocks[0].data), axis=1).max())
+            keys[key.name] = world(key.data) - basis
     names = [g.name for g in garment.vertex_groups]
-    weights = {name: 0.0 for name in names}
-    for vertex in data.vertices:
-        for group in vertex.groups:
-            weights[names[group.group]] += group.weight / max(len(data.vertices), 1)
+    weights = [{names[g.group]: g.weight for g in vertex.groups if g.weight > 0} for vertex in data.vertices]
+    faces = [(p.material_index, tuple(p.vertices), p.loop_start) for p in data.polygons]
+    if not faces or len({i for _, vertices, _ in faces for i in vertices}) != len(base):
+        raise ValueError("Expected a garment with faces and no loose vertices")
+    uv = {layer.name: np.array([loop.uv for loop in layer.data]) for layer in data.uv_layers}
     return {
-        "triangles": len(data.loop_triangles), "low": base.min(0), "high": base.max(0), "keys": keys,
-        "materials": [s.name for s in garment.material_slots], "uv": [u.name for u in data.uv_layers],
+        "name": garment.name, "triangles": len(data.loop_triangles), "base": base, "keys": keys,
+        "materials": [s.name for s in garment.material_slots], "uv": uv, "faces": faces,
         "bones": {b.name: np.array(armature.matrix_world @ b.head_local) for b in armature.data.bones},
         "parents": {b.name: b.parent.name if b.parent else None for b in armature.data.bones},
-        "weights": {k: v for k, v in weights.items() if v > 0},
+        "weights": weights,
         "active_keys": [k.name for k in data.shape_keys.key_blocks[1:] if k.value] if data.shape_keys else [],
     }
 
 
-def compare(part_name, before, after):
+def face_matches(a, b, face, candidate):
+    material, vertices, start = face
+    other_material, others, offset = candidate
+    if material != other_material or len(vertices) != len(others):
+        return False
+
+    def corner_matches(i, j):
+        v, w = vertices[i], others[j]
+        if np.linalg.norm(a["base"][v] - b["base"][w]) > POSITION_TOLERANCE:
+            return False
+        left, right = a["weights"][v], b["weights"][w]
+        if any(abs(left.get(k, 0) - right.get(k, 0)) > WEIGHT_TOLERANCE for k in left.keys() | right.keys()):
+            return False
+        for key, delta in a["keys"].items():
+            if np.linalg.norm(delta[v] - b["keys"][key][w]) > POSITION_TOLERANCE:
+                return False
+        return all(np.linalg.norm(uv[start + i] - b["uv"][name][offset + j]) <= UV_TOLERANCE
+                   for name, uv in a["uv"].items())
+
+    # FBX may rotate a polygon's starting corner, but must preserve winding.
+    n = len(vertices)
+    return any(all(corner_matches(i, (i + shift) % n) for i in range(n)) for shift in range(n))
+
+
+def compare_faces(before, after):
+    # A nearest-vertex lookup alone can silently pair the wrong side of a seam.
+    def centers(mesh):
+        for _, vertices, _ in mesh["faces"]:
+            yield mesh["base"][list(vertices)].mean(axis=0)
+
+    tree = KDTree(len(after["faces"]))
+    for index, center in enumerate(centers(after)):
+        tree.insert(center, index)
+    tree.balance()
+    used = set()
+    for i, center in enumerate(centers(before)):
+        for _, j, _ in sorted(tree.find_range(center, POSITION_TOLERANCE), key=lambda hit: hit[2]):
+            if j not in used and face_matches(before, after, before["faces"][i], after["faces"][j]):
+                used.add(j)
+                break
+        else:
+            return [f"face {i} near {center}: geometry, winding, material, UV, weights or Shape Keys differ"]
+    return []
+
+
+def compare(before, after):
     problems = []
-    for field in ("triangles", "materials", "uv", "parents"):
+    for field in ("name", "triangles", "materials", "parents", "active_keys"):
         if before[field] != after[field]:
-            problems.append(f"{part_name} {field}: {before[field]} -> {after[field]}")
-    for field in ("low", "high"):
-        if np.abs(before[field] - after[field]).max() > POSITION_TOLERANCE:
-            problems.append(f"{part_name} bounds {field}: {before[field]} -> {after[field]}")
-    for field, limit in (("bones", POSITION_TOLERANCE), ("keys", POSITION_TOLERANCE), ("weights", WEIGHT_TOLERANCE)):
-        if set(before[field]) != set(after[field]):
-            problems.append(f"{part_name} {field} names differ: {set(before[field]) ^ set(after[field])}")
-            continue
-        for name, value in before[field].items():
-            if np.abs(value - after[field][name]).max() > limit:
-                problems.append(f"{part_name} {field} {name}: {value} -> {after[field][name]}")
-    return problems
+            problems.append(f"{field}: {before[field]} -> {after[field]}")
+    for field in ("base", "faces"):
+        if len(before[field]) != len(after[field]):
+            problems.append(f"{field} count: {len(before[field])} -> {len(after[field])}")
+    for field in ("keys", "uv"):
+        if list(before[field]) != list(after[field]):
+            problems.append(f"{field} names or order: {list(before[field])} -> {list(after[field])}")
+    for name, value in before["bones"].items():
+        if name in after["bones"] and np.linalg.norm(value - after["bones"][name]) > POSITION_TOLERANCE:
+            problems.append(f"bone {name}: {value} -> {after['bones'][name]}")
+    return problems or compare_faces(before, after)
 
 
 def load(blend, garment_names):
@@ -182,7 +231,7 @@ def main():
         if name not in imported_meshes:
             continue
         after[name] = describe(imported_meshes[name])
-        problems.extend(compare(name, before[name], after[name]))
+        problems.extend(f"{name}: {issue}" for issue in compare(before[name], after[name]))
 
     with open(out_path, "rb") as stream:
         content = stream.read()
@@ -197,7 +246,7 @@ def main():
     for name in out_names:
         if name in after:
             info = after[name]
-            print("KEYS mm", name, {k: round(v * 1000, 1) for k, v in info["keys"].items()})
+            print("KEYS mm", name, {k: round(float(np.linalg.norm(v, axis=1).max()) * 1000, 1) for k, v in info["keys"].items()})
 
     for problem in problems:
         print("MISMATCH", problem)

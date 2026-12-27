@@ -392,6 +392,9 @@ def main():
     for garment_name, key_prefix, dampen in zip(garment_names, prefixes, dampens):
         garment = bpy.data.objects[garment_name]
         check_unapplied_modifiers(garment, options.ignore_modifiers)
+        bindings = [mod for mod in garment.modifiers if mod.type == "ARMATURE"]
+        if len(bindings) > 1 or (bindings and bindings[0].object != armature):
+            parser.error(f"{garment.name} must use one modifier targeting the body armature")
         if preserved and garment.find_armature() not in (None, armature):
             parser.error(f"Painted garment {garment.name} and body must use the same working armature")
         if garment.data.shape_keys:
@@ -421,8 +424,8 @@ def main():
             garment.parent = armature
             garment.matrix_parent_inverse = body.matrix_parent_inverse
             garment.matrix_basis = body.matrix_basis
-            garment.modifiers.clear()
-            garment.modifiers.new("Armature", "ARMATURE").object = armature
+            if not bindings:
+                garment.modifiers.new("Armature", "ARMATURE").object = armature
 
         if key_names:
             garment.shape_key_add(name="Basis", from_mix=False)

@@ -10,12 +10,14 @@ The .blend is never saved. Avatars face -Y, as Unity-oriented FBX files do after
 --focus accepts one object or a comma-separated list of separated outfit parts to frame together.
 --wire draws the edges of the focused garment(s) to judge topology.
 --texture switches from gray clay to a two-tone cel preview (single shared atlas or per-object map).
---frame X Y Z WIDTH reuses a printed FRAME across revisions.
+--frame X Y Z WIDTH reuses a printed FRAME. --frame-file PATH saves or loads it as JSON.
 --closeup frames a specific area (collar, chest, armpit, waist, hem) derived from the focus bounds.
 In clay mode, objects left at Blender's default white color receive distinct neutral colors so
 body vs layered garments remain readable.
 """
 import argparse
+import json
+from pathlib import Path
 import math
 import os
 import sys
@@ -177,7 +179,7 @@ def resolve_framing(low, high, margin, closeup):
 
 def render_views(focus, out_dir, prefix, show, margin, resolution=900,
                  views=("front", "front_quarter", "side", "back"),
-                 texture=None, wire=False, frame=None, closeup=None, body_name=None):
+                 texture=None, wire=False, frame=None, closeup=None, body_name=None, frame_file=None):
     if wire and texture:
         raise ValueError("--wire and --texture cannot be combined in one pass; run separately")
     focus_names = [focus] if isinstance(focus, str) else list(focus)
@@ -188,6 +190,11 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900,
             if item.type == "MESH":
                 item.hide_render = item.name not in show
     assign_distinct_clay_colors(scene, focus_names, body_name=body_name)
+    if frame_file and frame is not None:
+        raise ValueError("Choose either --frame or --frame-file")
+    if frame_file and frame_file.exists():
+        data = json.loads(frame_file.read_text(encoding="utf-8"))
+        frame = [*data["center"], data["ortho_scale"]]
     if frame is None:
         graph = bpy.context.evaluated_depsgraph_get()
         low, high = world_bounds([item.evaluated_get(graph) for item in focus_items])
@@ -195,8 +202,12 @@ def render_views(focus, out_dir, prefix, show, margin, resolution=900,
         frame = [*center, ortho_scale]
     elif closeup:
         raise ValueError("Choose either --frame or --closeup")
-    if not all(math.isfinite(v) for v in frame) or frame[3] <= 0:
+    if len(frame) != 4 or not all(math.isfinite(v) for v in frame) or frame[3] <= 0:
         raise ValueError("Expected finite coordinates and positive width")
+    if frame_file and not frame_file.exists():
+        frame_file.parent.mkdir(parents=True, exist_ok=True)
+        with frame_file.open("x", encoding="utf-8") as stream:
+            json.dump({"center": frame[:3], "ortho_scale": frame[3]}, stream)
     print("FRAME", *frame)
     center = Vector(frame[:3])
     camera_data = bpy.data.cameras.new("PreviewCamera")
@@ -246,6 +257,7 @@ if __name__ == "__main__":
     parser.add_argument("--show", default="")
     parser.add_argument("--body", default="", help="body mesh name for clay color separation")
     parser.add_argument("--margin", type=float, default=1.35)
+    parser.add_argument("--frame-file", type=Path)
     parser.add_argument("--frame", nargs=4, type=float)
     parser.add_argument("--resolution", type=int, default=900)
     parser.add_argument("--views", default="front,front_quarter,side,back")
@@ -259,4 +271,4 @@ if __name__ == "__main__":
     print("RENDERED", render_views(
         focus_list, options.out, options.prefix, shown, options.margin,
         resolution=options.resolution, views=view_list, texture=options.texture,
-        wire=options.wire, frame=options.frame, closeup=options.closeup, body_name=options.body or None))
+        wire=options.wire, frame=options.frame, frame_file=options.frame_file, closeup=options.closeup, body_name=options.body or None))

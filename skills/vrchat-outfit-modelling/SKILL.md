@@ -201,6 +201,10 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 2. [UnityとVRChatの着用確認](references/unity-verification.md)に沿って、保存済みPrefabから、素体側の操作に対する全パーツの体型追従、着脱時の素体表示、MaterialとBounds、対象環境ごとのアバター全体のSDK検証結果を確認する。揺れものは[PhysBoneとPlay Mode](references/dynamics.md)も確認する。
 3. 判定、着用画像、検査ログ、残件、未確認の姿勢・環境を記録する。VRChat内で動かす確認が依頼に含まれる場合は、対象環境で実際に着用して確認する。
 
+## 形状と仕上げの照合
+
+[形状の確認](references/garment-form.md)に沿って見本と軽量版を同じ画角で撮り、輪郭の差と `compare_shape.py` の距離分布を照合する。重ね着は内側から順に被覆を調べ、外した状態も撮る。[仕上げの確認](references/finish.md)ではベイク元を別名で保管し、細部が遠景でも読めるか確認する。
+
 ## 同梱スクリプト
 
 引数と実行例は各ファイルの先頭にある。Blender用は `blender -b FILE --factory-startup --python-exit-code 1 --python SCRIPT -- 引数` で実行する。計測とFBX書き出しでは `FILE` を渡さない。
@@ -215,6 +219,7 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 | `scripts/check_layers.py` | 内側から順に隣接層の被覆と貫通を検査。面交差と固定頂点群はcheck_poses.pyで追う |
 | `scripts/render_views.py` | 固定構図での4方向の粘土色・セル調・ワイヤー撮影 |
 | `scripts/check_mesh.py` | トポロジー、密度、三角形数、自己交差、UV(範囲・重なり・反転・テクセル密度・余白・共有アトラス)検査 |
+| `scripts/compare_shape.py` | 見本と軽量化後の表面距離を双方向に測定 |
 | `scripts/diagnose_topology.py` | 境界・山谷・面の偏りの可視化、静止時に対する辺長と面積の変化、連結部分別の面数、部位間の共有辺・頂点の集計 |
 | `scripts/sculpt_folds.py` | 補助シワの造形と描画用データの出力 |
 | `scripts/fold_field.py` | 造形と描画の共通計算。単体実行しない |
