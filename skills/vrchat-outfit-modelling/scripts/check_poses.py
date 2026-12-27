@@ -46,6 +46,7 @@ from _rig import (  # noqa: E402
     CORE_POSES,
     apply_pose,
     detect_constraint_cycles,
+    find_breast_roots,
     load_poses,
     load_rig_profile,
     reset_pose,
@@ -267,7 +268,8 @@ def main():
     parser.add_argument("--no-render", action="store_true")
     parser.add_argument("--poses", help="Comma-separated pose names (default: core poses + --pose-file)")
     parser.add_argument("--extended-poses", action="store_true",
-                        help="Include forearm_twist, upperarm_roll, wide_stance, arms_asym, head_tilt")
+                        help="Include VRC/FBT poses (arms_cross, arms_overhead, breast_bounce, forearm_twist, "
+                             "upperarm_roll, wide_stance, fbt_sit, back_bend, neck_turn, wrist_ankle, arms_asym, head_tilt)")
     parser.add_argument("--pose-file", help="Extra named poses in JSON format")
     parser.add_argument("--against", action="append", default=[], help="Extra peer mesh(es) for intersection checks")
     parser.add_argument("--sync-key", nargs=3, action="append", default=[],
@@ -314,6 +316,14 @@ def main():
     cycles = detect_constraint_cycles(armature)
     if cycles:
         print("RIG_CYCLE_WARNING", len(cycles), [" -> ".join(c) for c in cycles[:5]])
+    pv_warnings = []
+    for g in garments:
+        for mod in g.modifiers:
+            if mod.type == "ARMATURE" and mod.use_deform_preserve_volume:
+                pv_warnings.append(f"{g.name}/{mod.name}")
+    if pv_warnings:
+        print("PRESERVE_VOLUME_WARNING", pv_warnings,
+              "(Unity/VRChat uses LBS only; disable Preserve Volume for accurate pose checks)")
     reset_pose(armature)
 
     shown = set(parse_list_arg(options.show)) or (set(garment_names) | {body.name})
@@ -415,6 +425,7 @@ def main():
         "garments": garment_names,
         "rig_profile": profile,
         "constraint_cycles": cycles,
+        "preserve_volume_warnings": pv_warnings,
         "cover_range_m": options.cover_range,
         "outer_mode": options.outer_mode,
         "hide": options.hide,
@@ -523,8 +534,18 @@ def main():
         for kb, val in active_blocks:
             kb.value = val
         safe_label = combo.replace("+", "_").replace("@", "_at_")
-        for label in ("rest", "arms_down", "bend"):
-            apply_pose(armature, poses[label], options.bones, profile=profile)
+        key_pose_labels = ["rest", "arms_down", "bend"]
+        combo_low = combo.lower()
+        if options.extended_poses or any(tok in combo_low for tok in ("breast", "bust", "mune", "chest")):
+            if "arms_cross" in ALL_POSES:
+                key_pose_labels.append("arms_cross")
+            if find_breast_roots(armature) and "breast_bounce" in ALL_POSES:
+                key_pose_labels.append("breast_bounce")
+        if any(tok in combo_low for tok in ("heel", "foot", "shoe", "ankle")) and "wrist_ankle" in ALL_POSES:
+            key_pose_labels.append("wrist_ankle")
+        for label in key_pose_labels:
+            pose_dict = poses.get(label, ALL_POSES[label])
+            apply_pose(armature, pose_dict, options.bones, profile=profile)
             examine(f"{safe_label}_{label}", ("front_quarter", "side") if label == "rest" else (),
                     expected_keys=expected_list if options.sync_key else None)
         for kb, _ in active_blocks:
@@ -534,7 +555,7 @@ def main():
         report["tested"] = {st["garment"].name: st["covered"] for st in part_state}
         write_json(options.report, report)
 
-    if options.strict and (any_poke or cycles):
+    if options.strict and (any_poke or cycles or pv_warnings):
         sys.exit(2)
 
 

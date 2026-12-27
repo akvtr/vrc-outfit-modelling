@@ -200,6 +200,10 @@ def isolate(garments, armature, out_names, ignore_modifiers, strict_groups, do_t
             extra = [f"{m.name} ({m.type})" for m in garment.modifiers if m.type != "ARMATURE"]
             if extra:
                 raise RuntimeError(f"{garment.name} has unapplied non-Armature modifiers {extra}")
+        pv_mods = [m.name for m in garment.modifiers if m.type == "ARMATURE" and m.use_deform_preserve_volume]
+        if pv_mods:
+            print(f"NOTE {garment.name} has Preserve Volume enabled on {pv_mods}; "
+                  "Unity/VRChat uses Linear Blend Skinning (LBS), so verify deformation with Preserve Volume OFF")
         if garment.data.users > 1:
             garment.data = garment.data.copy()
         garment.name = garment.data.name = out_name
