@@ -6,15 +6,16 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 
 | 段階 | 内容 |
 |---|---|
-| 0. デザイン | 参考資料を検索して原則3案の画像を提示し、ユーザーの選択か再生成を待つ |
+| 0. デザイン | 参考資料を検索して原則3案の画像を提示し、選択・パーツ分割単位・重ね順を決める |
 | 1. 準備 | アバターを実測し、作業用の`.blend`を作る |
-| 2. シルエット | 大まかな形を作り、4方向の画像で承認を取る |
-| 3. 造形 | 厚み、ディテール、UV。人の作る衣装にならって面を割り、トポロジーとポリゴン数を判定する |
-| 4. シワと質感 | シワを設計し、形と描き影に反映する。絵柄は画像生成モデルに描かせ、lilToonのMaterialを組む |
-| 5. ウェイト | 素体からウェイトと体型用Shape Keysを写し、揺れる部分は衣装専用ボーンに配分する |
-| 6. 変形確認 | 7種のポーズと体型変更で貫通を測る。垂れる袖などは分けて集計する |
-| 7. 書き出し | FBXを書き出し、再importして照合する。ポリゴン数を必ず報告する |
-| 8. Unity | Modular Avatarのビルド後に独自ボーンを照合し、揺れものは設定済みPrefabをPlay Modeで撮影する |
+| 2. シルエット | 服種と重ね順に合わせて大まかな形を作り、4方向の画像で承認を取る |
+| 3-A. 造形(見た目) | 布シミュレーション等でシワ・ねじれ・垂れを作り込み、粘土色(仮バインドの腕下ろし含む)で承認を取る |
+| 3-B. 面張り・ベイク・UV | 3-Aを見本にパーツ分離した動かせるメッシュとUVを作り、細部をNormal/AO/Curvatureへベイクして検査する |
+| 4. 質感 | ベイク済みマップと画像生成・`paint_garment.py`で色画像とlilToon用マップ一式を作る |
+| 5. ウェイト | 物理距離ベースで素体・内側層からウェイトと体型用Shape Keysを写し、揺れる部分は専用ボーンに配分する |
+| 6. 変形確認 | 肘曲げ・座り・非対称・首傾げを含むポーズと複合体型変更で、素体とパーツ間の貫通を測る |
+| 7. 書き出し | 分離メッシュを保って1つのFBXに書き出し、再importして全パーツを照合しポリゴン数を報告する |
+| 8. Unity | Modular Avatarのビルド後に全パーツ・パーツON/OFF・独自ボーンを照合し、揺れものはPlay Modeで撮影する |
 
 フリルや肩・脇のウェイトは手直しが前提です。揺れる衣装では[ボーンとPhysBoneの設定手順](skills/vrchat-outfit-modelling/references/dynamics.md)を参照してください。ボーンの作成とPhysBoneの設定は衣装ごとに行います。
 
@@ -36,7 +37,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 - Modular Avatar 1.18.7、lilToon 2.3.4
 - [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`(Skillから参照します)
 - [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
-- 新規デザインと原画の画像生成にはCodexを優先し、代替にAntigravityの `agy` を使えます。[生成例と画像を用意できない場合の進め方](skills/vrchat-outfit-modelling/references/image-generation.md)を参照してください。
+- 新規デザインと単体原画の画像生成にはCodexを優先し、UV位置を保つ編集や代替にはAntigravityの `agy` を使えます。[生成例と画像を用意できない場合の進め方](skills/vrchat-outfit-modelling/references/image-generation.md)を参照してください。
 - 対象アバターのデータ(このリポジトリには含みません)
 
 Blender MCPは必須ではありません。スクリプトはバックグラウンドのBlenderで動きます(テクスチャを描く`paint_garment.py`だけは`uv run`)。

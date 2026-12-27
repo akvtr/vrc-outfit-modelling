@@ -1,19 +1,23 @@
-"""Pose the avatar, measure body poke-through and render each pose. Nothing is saved.
+"""Pose the avatar, measure body and inter-layer poke-through, and render each pose. Nothing is saved.
 
-blender -b skinned.blend --factory-startup --python-exit-code 1 --python check_poses.py -- \
-    --body Body_base --garment Shirt --out DIR [--show Shirt,Body_base] [--key-prefix Shirt_]
-    [--keys Breasts_big,Waist_slim] [--hide Chest_2_OFF,Spine_1_OFF] [--bones "{}.{}"]
-    [--separate-faces part:2,3]
+Single garment:
+  blender -b skinned.blend --factory-startup --python-exit-code 1 --python check_poses.py -- \
+      --body Body_base --garment Shirt --out DIR [--show Shirt,Body_base] [--key-prefix Shirt_]
+      [--keys Breasts_big,Waist_slim,Breasts_big+Waist_slim] [--hide Chest_2_OFF,Spine_1_OFF]
+      [--bones "{}.{}"] [--separate-faces part:2,3] [--cover-range 0.06]
 
---separate-faces takes a garment INT attribute on the FACE domain and comma-separated values.
-Tag the entire loose part, including trims, before posing. Keep mesh topology and face order fixed.
-The first rest hit assigns each skin vertex to either POSE (main) or SEPARATE (loose) for all poses.
-HIDE suggestions use only the main region. COVERED counts precede --hide. A region with no coverage
-cannot be tested. Inspect both regions in Play Mode: Blender does not simulate PhysBones.
+Multi-part layered outfit (inner to outer):
+  blender -b skinned.blend --factory-startup --python-exit-code 1 --python check_poses.py -- \
+      --body Body_base --garments Costume_Top,Costume_Jacket --check-layers --out DIR \
+      [--key-prefixes Top_,Jacket_] [--keys Breasts_big,Breasts_big+Waist_slim] \
+      [--cover-range 0.15]
 
-A body vertex counts as covered when cloth lies outside it at rest. In a pose it pokes through
-when it is outside the nearest cloth face. Vertices near an opening are reported separately,
-because skin leaving a sleeve or hem is not a defect. The test is approximate: read it with the images.
+--cover-range controls how far from the body (metres, default 0.06) cloth is still counted as
+covering skin at rest; increase it (e.g. 0.20) for flared skirts, coats, and wide sleeves.
+--keys accepts combined Shape Keys separated by '+' (e.g. Breasts_big+Waist_slim) and renders
+both front_quarter and side views at rest.
+--check-layers measures whether earlier (inner) garments poke outside later (outer) garments.
+--separate-faces takes ATTRIBUTE:ID,ID (for a single garment) or GARMENT:ATTRIBUTE:ID,ID.
 Rotations are about world axes, so bone roll does not matter. Avatars are assumed to be in T-pose, facing -Y.
 """
 import argparse
@@ -30,21 +34,24 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from render_views import render_views  # noqa: E402
 
-COVER_RANGE = 0.06
 POKE_TOLERANCE = 0.0005
 OPENING_RANGE = 0.012
 MIN_FACING = 0.3
 MOVED_DISTANCE = 1e-4
 
-# bone -> (axis, degrees for the left side); paired bones mirror Y and Z rotations on the right.
+# bone -> (axis, degrees) symmetric (Y/Z mirrored on R), or (axis, left_deg, right_deg) raw world angles.
 POSES = {
     "rest": {},
     "arms_down": {"Shoulder": ("Y", 8), "UpperArm": ("Y", 62)},
     "arms_up": {"Shoulder": ("Y", -20), "UpperArm": ("Y", -50)},
     "arms_forward": {"Shoulder": ("Z", -12), "UpperArm": ("Z", -70)},
+    "elbows_bent": {"Shoulder": ("Y", 8), "UpperArm": ("Y", 65), "LowerArm": ("X", -115)},
     "squat": {"UpperLeg": ("X", -95), "LowerLeg": ("X", 110), "Spine": ("X", 20), "UpperArm": ("Y", 50)},
+    "sit": {"UpperLeg": ("X", -95), "LowerLeg": ("X", 95), "Spine": ("X", 10), "UpperArm": ("Y", 58), "LowerArm": ("X", -75)},
     "twist": {"Spine": ("Z", 20), "Chest": ("Z", 20), "UpperArm": ("Y", 50)},
     "bend": {"Spine": ("X", 25), "Chest": ("X", 20), "UpperArm": ("Y", 40)},
+    "arms_asym": {"Shoulder": ("Y", -20, -8), "UpperArm": ("Y", -55, -62), "Spine": ("Z", 12)},
+    "head_tilt": {"Neck": ("X", 18), "Head": ("Z", 25), "UpperArm": ("Y", 55)},
 }
 
 
@@ -54,6 +61,8 @@ def reset(armature):
 
 
 def rotate(armature, name, axis, degrees):
+    if name not in armature.pose.bones:
+        return
     bone = armature.pose.bones[name]
     bpy.context.view_layer.update()
     world = armature.matrix_world @ bone.matrix
@@ -65,7 +74,13 @@ def rotate(armature, name, axis, degrees):
 
 def apply_pose(armature, pose, pattern):
     reset(armature)
-    for name, (axis, degrees) in pose.items():
+    for name, spec in pose.items():
+        if len(spec) == 3:
+            axis, left_deg, right_deg = spec
+            rotate(armature, pattern.format(name, "L"), axis, left_deg)
+            rotate(armature, pattern.format(name, "R"), axis, right_deg)
+            continue
+        axis, degrees = spec
         if name in armature.pose.bones:
             rotate(armature, name, axis, degrees)
             continue
@@ -84,32 +99,47 @@ def evaluated(item):
     return points, normals, polygons
 
 
-def outer_polygons(body, garment):
-    """Indices of cloth faces that face away from the body at rest; turned-in hems do not."""
-    points, _, polygons = evaluated(body)
-    tree = BVHTree.FromPolygons([Vector(p) for p in points], polygons)
+def outer_polygons(ref_points, ref_polys, garment):
+    """Indices of cloth faces that face away from the reference surface at rest; turned-in hems do not."""
+    tree = BVHTree.FromPolygons([Vector(p) for p in ref_points], ref_polys)
     cloth, _, faces = evaluated(garment)
     chosen = []
     for index, face in enumerate(faces):
         corners = [Vector(cloth[i]) for i in face]
         normal = (corners[1] - corners[0]).cross(corners[2] - corners[0])
-        skin_normal = tree.find_nearest(sum(corners, Vector()) / len(corners))[1]
-        if normal.length > 0 and normal.normalized().dot(skin_normal) > MIN_FACING:
+        ref_normal = tree.find_nearest(sum(corners, Vector()) / len(corners))[1]
+        if normal.length > 0 and normal.normalized().dot(ref_normal) > MIN_FACING:
             chosen.append(index)
     return chosen
 
 
-def separate_faces(garment, spec):
-    name, _, values = spec.partition(":")
-    attr = garment.data.attributes.get(name)
+def parse_separate_specs(raw_specs, garment_names):
+    specs = {}
+    if not raw_specs:
+        return specs
+    for entry in raw_specs:
+        parts = entry.split(":")
+        if len(parts) == 2:
+            if len(garment_names) != 1:
+                raise ValueError(f"Use GARMENT:ATTRIBUTE:ID,ID for --separate-faces with multiple garments: {entry!r}")
+            specs[garment_names[0]] = (parts[0], parts[1])
+        elif len(parts) == 3:
+            specs[parts[0]] = (parts[1], parts[2])
+        else:
+            raise ValueError(f"Invalid --separate-faces syntax: {entry!r}")
+    return specs
+
+
+def separate_faces(garment, attr_name, values_text):
+    attr = garment.data.attributes.get(attr_name)
     if not attr or attr.domain != "FACE" or attr.data_type != "INT":
-        raise ValueError(f"Expected a FACE/INT attribute on the garment: {name!r}")
-    wanted = {int(value) for value in values.split(",")}
+        raise ValueError(f"Expected a FACE/INT attribute on {garment.name}: {attr_name!r}")
+    wanted = {int(value) for value in values_text.split(",")}
     actual = {entry.value for entry in attr.data}
     if wanted - actual:
-        raise ValueError(f"Unknown values for {name}: {sorted(wanted - actual)}")
+        raise ValueError(f"Unknown values for {attr_name} on {garment.name}: {sorted(wanted - actual)}")
     if evaluated(garment)[2] != [tuple(face.vertices) for face in garment.data.polygons]:
-        raise ValueError("Face selection requires unchanged garment topology and face order")
+        raise ValueError(f"Face selection on {garment.name} requires unchanged garment topology and face order")
     return {i for i, entry in enumerate(attr.data) if entry.value in wanted}
 
 
@@ -125,13 +155,12 @@ def opening_vertices(item):
     return sorted(chosen)
 
 
-def covered_vertices(body, garment, outer, separate):
-    points, normals, _ = evaluated(body)
+def covered_vertices(ref_points, ref_normals, garment, outer, separate, cover_range):
     cloth, _, polygons = evaluated(garment)
     tree = BVHTree.FromPolygons([Vector(p) for p in cloth], [polygons[i] for i in outer])
     covered = {"POSE": [], "SEPARATE": []}
-    for index, (point, normal) in enumerate(zip(points, normals)):
-        hit = tree.ray_cast(Vector(point) + Vector(normal) * 1e-4, Vector(normal), COVER_RANGE)
+    for index, (point, normal) in enumerate(zip(ref_points, ref_normals)):
+        hit = tree.ray_cast(Vector(point) + Vector(normal) * 1e-4, Vector(normal), cover_range)
         if hit[0] is not None and hit[1].dot(Vector(normal)) > MIN_FACING:
             # A passing sleeve must not replace the torso's nearest surface when the arm lowers.
             region = "SEPARATE" if outer[hit[2]] in separate else "POSE"
@@ -164,88 +193,170 @@ def moved_by(body, key):
     return offset > MOVED_DISTANCE
 
 
-def report_hiding_keys(body, covered, marker):
+def report_hiding_keys(body, covered, marker, prefix=""):
     """Share of moved vertices under the main cloth. Even full coverage needs visual confirmation."""
     blocks = body.data.shape_keys.key_blocks
     inside = np.zeros(len(body.data.vertices), dtype=bool)
     inside[covered] = True
+    tag = f"HIDE {prefix} " if prefix else "HIDE "
     for key in blocks[1:]:
         if marker in key.name:
             moved = moved_by(body, key)
             if moved.any() and inside[moved].any():
-                print("HIDE", key.name, "covered", round(float(inside[moved].mean()), 3), "of", int(moved.sum()))
+                print(f"{tag}{key.name} covered {round(float(inside[moved].mean()), 3)} of {int(moved.sum())}")
+
+
+def resolve_garment_key(garment, key_name, key_prefix):
+    if not garment.data.shape_keys:
+        return None
+    blocks = garment.data.shape_keys.key_blocks
+    for candidate in (key_prefix + key_name, key_name):
+        if candidate in blocks:
+            return blocks[candidate]
+    return None
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--body", required=True)
-    parser.add_argument("--garment", required=True)
+    parser.add_argument("--garment", help="single garment object (alias for --garments)")
+    parser.add_argument("--garments", help="comma-separated garment objects, ordered inner to outer")
     parser.add_argument("--out", required=True)
     parser.add_argument("--show", default="")
-    parser.add_argument("--keys", default="")
+    parser.add_argument("--keys", default="", help="comma-separated Shape Keys; use A+B for combinations")
     parser.add_argument("--key-prefix", default="")
+    parser.add_argument("--key-prefixes", default="", help="comma-separated per-garment key prefixes")
     parser.add_argument("--hide", default="")
     parser.add_argument("--suggest-hide", default="", help="text shared by the body's hiding keys, e.g. _OFF")
-    parser.add_argument("--separate-faces", metavar="ATTRIBUTE:ID,ID")
+    parser.add_argument("--separate-faces", action="append", default=[],
+                        metavar="[GARMENT:]ATTRIBUTE:ID,ID")
+    parser.add_argument("--cover-range", type=float, default=0.06,
+                        help="rest-pose ray distance in metres for covered skin (increase for wide skirts/coats)")
+    parser.add_argument("--check-layers", action="store_true",
+                        help="also check whether inner garments poke outside outer garments")
     parser.add_argument("--bones", default="{}.{}")
     parser.add_argument("--no-render", action="store_true")
     parser.add_argument("--poses", default=",".join(POSES), help="subset, so runs can be split in parallel")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    body, garment = bpy.data.objects[options.body], bpy.data.objects[options.garment]
-    armature = garment.find_armature()
-    shown = {n for n in options.show.split(",") if n}
-    outer = outer_polygons(body, garment)
-    separate = separate_faces(garment, options.separate_faces) if options.separate_faces else set()
-    regions = {"POSE": [i for i in outer if i not in separate]}
-    if separate:
-        regions["SEPARATE"] = [i for i in outer if i in separate]
-    if not all(regions.values()):
-        raise ValueError("Each measurement region needs outward-facing cloth faces")
-    covered = covered_vertices(body, garment, outer, separate)
-    print("COVERED", len(covered["POSE"]))
-    openings = {"POSE": opening_vertices(garment)}
-    if separate:
-        print("SEPARATE COVERED", len(covered["SEPARATE"]))
-        # Use real openings only. A boundary between regions is not an opening in the cloth.
-        edges = set(openings["POSE"])
-        region_vertices = {region: set() for region in regions}
-        for face in garment.data.polygons:
-            region = "SEPARATE" if face.index in separate else "POSE"
-            region_vertices[region].update(face.vertices)
-        openings = {region: sorted(edges & vertices) for region, vertices in region_vertices.items()}
-    if options.suggest_hide:
-        report_hiding_keys(body, covered["POSE"], options.suggest_hide)
+
+    garment_names = [n.strip() for n in (options.garments or options.garment or "").split(",") if n.strip()]
+    if not garment_names:
+        parser.error("provide --garments or --garment")
+    prefixes = [p.strip() for p in options.key_prefixes.split(",") if p.strip()] if options.key_prefixes else [options.key_prefix] * len(garment_names)
+    if len(prefixes) == 1 and len(garment_names) > 1:
+        prefixes = prefixes * len(garment_names)
+    if len(prefixes) != len(garment_names):
+        parser.error("--key-prefixes count must match --garments")
+
+    body = bpy.data.objects[options.body]
+    garments = [bpy.data.objects[n] for n in garment_names]
+    armature = next((g.find_armature() for g in garments if g.find_armature()), body.find_armature())
+    shown = {n.strip() for n in options.show.split(",") if n.strip()} or (set(garment_names) | {body.name})
+    multi = len(garments) > 1
+
+    sep_specs = parse_separate_specs(options.separate_faces, garment_names)
+    body_rest_pts, body_rest_nrm, body_rest_polys = evaluated(body)
+
+    # Precompute rest coverage for each garment against Body_base.
+    part_state = []
+    for garment, key_prefix in zip(garments, prefixes):
+        outer = outer_polygons(body_rest_pts, body_rest_polys, garment)
+        separate = separate_faces(garment, *sep_specs[garment.name]) if garment.name in sep_specs else set()
+        regions = {"POSE": [i for i in outer if i not in separate]}
+        if separate:
+            regions["SEPARATE"] = [i for i in outer if i in separate]
+        if not all(regions.values()):
+            raise ValueError(f"Each measurement region on {garment.name} needs outward-facing cloth faces")
+        covered = covered_vertices(body_rest_pts, body_rest_nrm, garment, outer, separate, options.cover_range)
+        tag = f"{garment.name} " if multi else ""
+        print(f"COVERED {tag}{len(covered['POSE'])}")
+        openings = {"POSE": opening_vertices(garment)}
+        if separate:
+            print(f"SEPARATE COVERED {tag}{len(covered['SEPARATE'])}")
+            edges = set(openings["POSE"])
+            region_vertices = {region: set() for region in regions}
+            for face in garment.data.polygons:
+                region = "SEPARATE" if face.index in separate else "POSE"
+                region_vertices[region].update(face.vertices)
+            openings = {region: sorted(edges & vertices) for region, vertices in region_vertices.items()}
+        if options.suggest_hide:
+            report_hiding_keys(body, covered["POSE"], options.suggest_hide, prefix=garment.name if multi else "")
+        part_state.append({
+            "garment": garment, "prefix": key_prefix, "outer": outer,
+            "regions": regions, "covered": covered, "openings": openings,
+        })
+
+    # Precompute rest coverage between consecutive layers (inner -> outer) if --check-layers.
+    layer_pairs = []
+    if options.check_layers and len(garments) > 1:
+        for i in range(len(garments)):
+            inner = garments[i]
+            in_pts, in_nrm, in_polys = evaluated(inner)
+            for j in range(i + 1, len(garments)):
+                outer_g = garments[j]
+                outer_idx = outer_polygons(in_pts, in_polys, outer_g)
+                if not outer_idx:
+                    continue
+                cov = covered_vertices(in_pts, in_nrm, outer_g, outer_idx, set(), options.cover_range)["POSE"]
+                if cov:
+                    print("LAYER_COVERED", inner.name, "under", outer_g.name, len(cov))
+                    layer_pairs.append((inner, outer_g, outer_idx, cov, opening_vertices(outer_g)))
+
     body_keys = body.data.shape_keys.key_blocks if body.data.shape_keys else {}
-    for name in (n for n in options.hide.split(",") if n):
-        # Collapsed skin sits deep inside the body, where the nearest cloth face means nothing.
+    for name in (n.strip() for n in options.hide.split(",") if n.strip()):
         hidden = moved_by(body, body_keys[name])
-        for region in regions:
-            covered[region] = [index for index in covered[region] if not hidden[index]]
+        for st in part_state:
+            for region in st["regions"]:
+                st["covered"][region] = [index for index in st["covered"][region] if not hidden[index]]
         body_keys[name].value = 1
 
     def examine(label, view_names):
-        points, _, _ = evaluated(body)
-        cloth, _, faces = evaluated(garment)
-        for region, indices in regions.items():
-            if not covered[region]:
-                print(region, label, "UNMEASURED: no covered vertices")
-                continue
-            print(region, label, measure(points, cloth, faces, indices, covered[region], openings[region]))
-        if not options.no_render:
-            render_views(options.garment, options.out, label, shown, 1.6, 600, view_names)
+        body_pts, _, _ = evaluated(body)
+        cloth_cache = {g.name: evaluated(g) for g in garments}
+        for st in part_state:
+            g = st["garment"]
+            cloth, _, faces = cloth_cache[g.name]
+            tag = f"{g.name} " if multi else ""
+            for region, indices in st["regions"].items():
+                if not st["covered"][region]:
+                    print(region, f"{tag}{label}", "UNMEASURED: no covered vertices")
+                    continue
+                print(region, f"{tag}{label}", measure(body_pts, cloth, faces, indices, st["covered"][region], st["openings"][region]))
+        for inner, outer_g, outer_idx, cov, openings in layer_pairs:
+            in_pts, _, _ = cloth_cache[inner.name]
+            out_pts, _, out_faces = cloth_cache[outer_g.name]
+            print("LAYER", f"{inner.name}->{outer_g.name}", label,
+                  measure(in_pts, out_pts, out_faces, outer_idx, cov, openings))
+        if not options.no_render and view_names:
+            render_views(garment_names, options.out, label, shown, 1.6, 600, view_names, body_name=body.name)
 
-    for label in (n for n in options.poses.split(",") if n):
+    for label in (n.strip() for n in options.poses.split(",") if n.strip()):
         apply_pose(armature, POSES[label], options.bones)
-        examine(label, ("front_quarter", "back"))
-    for name in (n for n in options.keys.split(",") if n):
-        pairs = (body_keys[name], garment.data.shape_keys.key_blocks[options.key_prefix + name])
-        for key in pairs:
-            key.value = 1
-        for label in ("rest", "arms_down", "bend"):
+        views = ("front_quarter", "side", "back") if label in ("elbows_bent", "sit") else ("front_quarter", "back")
+        examine(label, views)
+
+    for combo in (n.strip() for n in options.keys.split(",") if n.strip()):
+        key_parts = [k.strip() for k in combo.split("+") if k.strip()]
+        active_blocks = []
+        for key_name in key_parts:
+            active_blocks.append(body_keys[key_name])
+            found_any = False
+            for st in part_state:
+                kb = resolve_garment_key(st["garment"], key_name, st["prefix"])
+                if kb is not None:
+                    active_blocks.append(kb)
+                    found_any = True
+            if not found_any:
+                raise KeyError(f"No garment carries Shape Key {key_name!r} (checked prefixes {prefixes})")
+        for kb in active_blocks:
+            kb.value = 1
+        safe_label = combo.replace("+", "_")
+        for label in ("rest", "arms_down", "arms_up", "bend"):
             apply_pose(armature, POSES[label], options.bones)
-            examine(f"{name}_{label}", ("front_quarter",) if label == "rest" else ())
-        for key in pairs:
-            key.value = 0
+            # Always capture both front_quarter and side views for Shape Keys so silhouette changes are visible.
+            examine(f"{safe_label}_{label}", ("front_quarter", "side") if label == "rest" else ())
+        for kb in active_blocks:
+            kb.value = 0
 
 
 if __name__ == "__main__":

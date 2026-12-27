@@ -3,14 +3,17 @@
 段階0では衣装全体のデザイン画を作る。段階4では決まったデザインをもとに生地、プリント原画、MatCapを作る。デザイン画をそのままUVに貼ると、遠近や光まで焼き込まれる。
 
 ## 頼む相手を選ぶ
-両段階ともCodexを先に試す。最初の1案を動作確認に使い、画像が実際に保存され、開けることを確かめる。CLIの有無やツールの自己申告だけで判断しない。
+用途と動作確認済みの実績に応じて使い分ける。最初の1案を動作確認に使い、画像が実際に保存され、開けることを確かめる。CLIの有無やツールの自己申告だけで判断しない。
+
+- **段階0(新規デザイン画)・段階4の単体原画(プリント・MatCap)**: `codex` を先に試す。
+- **段階4のUV位置を保つ編集(`X_EditTarget.png` + `X_Guide.png`)**: 2画像入力のUV位置維持編集で実績のある `agy` を優先する。`codex` で試す場合は、最初に1枚生成して必ず `paint_garment.py --check-art` でUV輪郭からのズレがないか検証してから進める。
 
 | CLI | 確かめ方 | 動作確認(2026-12-26、Windows) |
 |---|---|---|
-| `codex` | `codex --version` の後、下の例で1枚生成 | `gpt-6.1-sol` で柄の原画4枚を生成。新規生成の実績で、UVの位置を保つ編集は未確認 |
-| `agy`(Antigravity) | `agy --version`。画像は内蔵の `image-generator` サブエージェントが作る | 1.6.4で、画像2枚を渡した編集と新規生成に成功。出力は1024×1024のJPG |
+| `codex` | `codex --version` の後、下の例で1枚生成 | `gpt-6.1-sol` で柄の原画4枚を新規生成。UVの位置を保つ編集は未確認 |
+| `agy`(Antigravity) | `agy --version`。画像は内蔵の `image-generator` サブエージェントが作る | 1.6.4で、画像2枚を渡したUV編集と新規生成に成功。出力は1024×1024のJPG |
 
-Codexで失敗したらモデルの利用可否、認証、利用上限、出力先を確認する。別のサービスへ送る前に切り替えの希望と必要な許可を確認する。どちらも使えなければ、段階0では候補画像の提供か生成の再試行を相談して選択を待つ。段階4では手持ち原画や `paint_garment.py` のみで進めるか相談する。
+優先CLIで失敗したらモデルの利用可否、認証、利用上限、出力先を確認する。別のサービスへ送る前に切り替えの希望と必要な許可を確認する。どちらも使えなければ、段階0では候補画像の提供か生成の再試行を相談して選択を待つ。段階4では手持ち原画、`paint_garment.py` のプロシージャル描画、またはBlender上での3D投影・プロシージャルベイクで進めるか相談する。
 
 ## 守ること
 - 送るのは自作の衣装の画像だけにする。アバターの素体、テクスチャ、それらが写ったレンダー画像は送らない。
@@ -33,32 +36,51 @@ This variant: <silhouette, layering, fabric, fastenings, placement of focal deta
 
 ## 段階4でテクスチャを作る
 1. **資料を作る。** `paint_garment.py --guide` で、`X_EditTarget.png`(編集元)と `X_Guide.png`(部品を色分けした展開図)を出す。
-2. **選択した案を展開図に合わせる。** 未確定の柄に限り、配置や密度を変えた候補を作る。
+2. **選択した案を展開図に合わせる。** 未確定の柄に限り、配置や密度を変えた候補を作る。パーツ数やUVアイランドが多い複雑な衣装では、全面一括のUV編集は位置ズレが起きやすいため、地色は `paint_garment.py`＋3-Bベイク(`BakedNormal`/`BakedAO`)に任せ、プリント原画とMatCapだけを画像生成で用意する方が安定する。
 3. **ずれを見る。** `paint_garment.py --check-art 案.jpg` で展開図の輪郭を重ねる。輪郭からはみ出した案は使わない。
 4. **未確定の柄を選ぶ。** 選択済みの配色やモチーフを変更したい場合は、差分を示してユーザーの確認を取る。
 5. **部品に分けて描き直させる。** 1回に1枚ずつ、並列で頼む。
-   - 無地の生地: 選んだ案から柄を消し、シワを描き直す。`base_image` に使う。
+   - 無地の生地: 選んだ案から柄を消し、シワを描き直す。`base_image` に使う(細いアイランドでも消えないよう `paint_garment.py` が適応的に縁を処理するが、1024px出力の拡大では細部が甘くなりやすいため、縫い目・ステッチ・細部シワはベイクと `paint_garment.py` で重ねる)。
    - プリント原画: 前と背中を別々に、平らな緑(#00FF00)の背景で描かせる。`decals` の `key` で抜く。1枚の展開図のまま拡大すると、柄がぼやける。
-   - MatCap: 金属など。画像の四辺に接する球を1つ、背景は黒。
-6. **組み立てる。** 縫い線、ステッチ、リブは生成画像に任せず、`paint_garment.py` で原寸に描く。色と `--maps` を出し、Unityで見る。
+   - MatCap: 金属や光沢生地用。画像の四辺に接する球を1つ、背景は黒。
+6. **組み立てる。** 縫い線、ステッチ、リブは生成画像に任せず、`paint_garment.py` で原寸に描く。色と `--maps`(3-Bの `BakedNormal` / `BakedAO` を指定して合成)を出し、Unityで見る。
 
 ## 呼び出し方
-### Codex（優先）
+専用フォルダで実行する。モデル名は検証時の例で、利用できる画像生成対応モデルを指定する。
 
-専用フォルダで実行する。以下はBashの例。モデル名は検証時の例で、利用できる画像生成対応モデルを指定する。新規生成とUV編集のどちらかを実行する。
+### Codex(PowerShell / Windows)
+
+```powershell
+# New concept or motif
+Get-Content -Raw prompt.txt | codex exec -m gpt-6.1-sol -s workspace-write --skip-git-repo-check --json - > result.jsonl
+# UV editing check (verify alignment with --check-art)
+Get-Content -Raw prompt.txt | codex exec -m gpt-6.1-sol -s workspace-write --skip-git-repo-check --json -i X_EditTarget.png -i X_Guide.png - > result.jsonl
+```
+
+Bash環境の場合:
 
 ```sh
-# New concept or motif
 codex exec -m gpt-6.1-sol -s workspace-write --skip-git-repo-check --json - < prompt.txt > result.jsonl
-# UV editing only
-codex exec -m gpt-6.1-sol -s workspace-write --skip-git-repo-check --json -i X_EditTarget.png -i X_Guide.png - < prompt.txt > result.jsonl
 ```
 
 応答の保存先を確認する。検証時は `result.jsonl` の `thread.started` の `thread_id` に対応する `~/.codex/generated_images/<thread_id>/` に保存された。並列実行では他の案の画像を拾わないよう、各実行のIDで照合する。
 
-### Antigravity（代替）
+### Antigravity(PowerShell / Windows)
 
-`agy` は、編集元と案内図を置いたフォルダで動かす。1枚に1〜2分かかるので、並列にして制限時間を付ける。
+`agy` は、編集元と案内図を置いたフォルダで動かす。1枚に1〜2分かかるので、並列にして制限時間(170秒程度)を付ける。
+
+```powershell
+$prompt = Get-Content -Raw prompt.txt
+$job = Start-Job -ScriptBlock {
+    param($dir, $text)
+    Set-Location $dir
+    agy -p $text --sandbox --dangerously-skip-permissions --add-dir $dir --output-format json
+} -ArgumentList (Get-Location).Path, $prompt
+if (Wait-Job $job -Timeout 170) { Receive-Job $job > result.json } else { Stop-Job $job; throw "agy timed out" }
+Remove-Job $job
+```
+
+Bash環境の場合:
 
 ```sh
 timeout 170 agy -p "$(cat prompt.txt)" --sandbox --dangerously-skip-permissions --add-dir "$PWD" --output-format json </dev/null > result.json
