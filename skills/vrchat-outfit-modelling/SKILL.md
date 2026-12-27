@@ -18,7 +18,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 | 区分 | 基準（原則すべて満たす／報告する） |
 |---|---|
-| **Hard Fail（要修正）** | 非多様体（3面以上共有辺・非多様体頂点・ワイヤー辺）、重複頂点・孤立頂点・重複面、Nゴン（5角以上）、法線不整合・裏返り、同一パーツ内の自己交差、UV欠損・範囲外・意図外の重複/反転・極端な狭マージン（2048pxで4px未満）、未割当ウェイト・Deform影響5本以上・ウェイト合計≠1.0、非ゼロShape Key残留・未適用Modifier（Armature以外）、Constraint循環参照、予算超過、FBX再import不一致、原本ハッシュ不一致・ローカルパス混入 |
+| **Hard Fail（要修正）** | 非多様体（3面以上共有辺・非多様体頂点・ワイヤー辺）、重複頂点・孤立頂点・重複面、Nゴン（5角以上）、法線不整合・裏返り、同一パーツ内の自己交差、UV欠損・範囲外・意図外の重複/反転・極端な狭マージン（2048pxで4px未満）、未割当ウェイト・Deform影響5本以上・ウェイト合計≠1.0・Armature `Preserve Volume` 有効（Unity LBS不一致）、非ゼロShape Key残留・未適用Modifier（Armature以外）、Constraint循環参照、予算超過、FBX再import不一致、原本ハッシュ不一致・ローカルパス混入 |
 | **Soft Warn（理由記録で可）** | 密度目安超過（シワや細部のため）、`uv_used < 70%`、意図的なUV再利用（`uv_reuse`属性で明示）、均一グリッド警告（`trim`/`accessory`/`hard_surface`/`prop`は自動免除）、Custom Split Normalsの意図的使用、Animator Write Defaults混在（既存アバター側由来の場合） |
 
 ### トレードオフ優先順位と撤退基準
@@ -34,6 +34,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 | 既存モデルの貫通・変形・リグ不具合修正 | 6（原因特定） | [3Dバグ解析・切り分け](references/rig-animator-constraints.md) |
 | トポロジー・UV修正のみ | 3-B | [トポロジー設計](references/topology.md)、[UVワークフロー](references/uv-workflow.md) |
 | 質感・ベイク・Materialのみ | 4 | [素材設計](references/materials.md)、[lilToonとモバイル質感](references/liltoon.md) |
+| ウェイト・スキニング・Shape Keys修正のみ | 5 | [ウェイト・スキニング設計](references/weight-painting.md)、[揺れる衣装の手順](references/dynamics.md) |
 | Unity着せ付け・SDK・Animator/PhysBone検証のみ | 8 | [Unity・VRChat着用確認](references/unity-verification.md)、[3Dバグ解析](references/rig-animator-constraints.md) |
 
 - **デザイン選択（段階0）、シルエット（段階2）、詳細造形見本（段階3-A）** では、各工程の画像を提示してユーザーの承認を待つ。ユーザーが確定済みのデザインは採用済みとして扱う。
@@ -166,13 +167,16 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 ## 5　ウェイトと体型（Shape Keys）を合わせる
 
-静的プロップは本段階をスキップして段階7へ進む。揺れものは [揺れる衣装の手順](references/dynamics.md)、不具合の切り分けは [3Dバグ解析](references/rig-animator-constraints.md) を参照する。
+静的プロップは本段階をスキップして段階7へ進む。設計原則とパーツ別の正本は [ウェイト・スキニング設計](references/weight-painting.md)、揺れものは [揺れる衣装の手順](references/dynamics.md)、不具合の切り分けは [3Dバグ解析](references/rig-animator-constraints.md) を参照する。
 
-1. Rest Pose・全Shape Keys=0・非Armature Modifier適用済みの状態で、`skin_garment.py --body Body_base --garments Inner,Outer --layer-chain --keys ... --exclude-bones ... --breast-dampen ... --clean-non-deform --check-symmetry --out blend/05_skinned.blend` を実行する。
-   - 揺れボーンや手直し済み独自ボーンは `--preserve-bones` で保護する。硬質部品（留め具・金具）は拡縮しない単一ボーンへ固定し、周囲の布へなだらかに繋ぐ。
-2. `check_mesh.py --garments ... --check-weights --strict` を実行し、**未割当0・Deform影響4本以下・合計1.0・非Deformグループ（`Pin`等）なし**を確認し、左右対称性（`weight_asymmetric_pairs`）と反対側ボーン汚染（`opposite_side_bleed`）を点検する。
-3. 必要な追加姿勢を `config/poses.json` にまとめ、本番ウェイトでの腕下げ・ねじれ（`forearm_twist` / `upperarm_roll`）・開脚（`wide_stance`）を `diagnose_topology.py --out checks/05/topology --compare-rest --rig-profile config/rig.json` で確認する。
-- **Pass条件**: `check_mesh.py --check-weights --strict` 合格、Constraint循環参照0、`05_skinned.blend` 保存。
+1. **パーツ種別に応じた転送（Robust Weight Transfer）**: Rest Pose・全Shape Keys=0・非Armature Modifier適用済み・Armature `Preserve Volume = OFF`（Unity LBS一致）で `skin_garment.py` を実行する。
+   - **密着服**は `--fit fitted`（ブラー0mmで素体一致）、**標準服**は `--fit standard`、**ゆとり服・アウター**は `--fit loose` を選び、脇・股・スカート裾など誤吸着しやすい領域は `--inpaint-mask` でHarmonic Inpaintingへ送る。
+   - **裏地・折り返し**は素体から独立転送せず、`--lining-from <表地>`（別オブジェクト）または `--lining-group <裏地グループ>`（同一メッシュ）で表地から1:1同期する。
+   - **硬質パーツ（ボタン・金具・靴ヒール）**は `--rigid-groups` で連結島ごとに剛体化する（複数ボーン境界のボタンは既定 `--rigid-mode centroid`、単一支点は `--rigid-mode single`）。
+   - **プリーツスカート・フリル**はシンプル筒プロキシ経由（`--proxy-source`）、**対称衣装**は `--mirror-x` で厳密ミラー、**揺れボーン・手直し済みボーン**は `--preserve-bones` で保護、**硬い襟**は `--exclude-bones Head,...` で頭影響を遮断する。
+2. **数値監査**: `check_mesh.py --garments ... --check-weights --strict [--strict-symmetry]` を実行し、**未割当0・Deform影響4本以下・合計1.0・`Preserve Volume` OFF・非Deformグループ（`Pin`/`InpaintMask`等）なし・反対側ボーン汚染なし（対称服）**を確認する。
+3. **ウェイト可視化＋実戦ポーズ確認**: `diagnose_topology.py --out checks/05/weights --weights --compare-rest --pose arms_down --rig-profile config/rig.json`（必要に応じ `--weight-bone UpperArm.L` 等）で、**ボーン色分け図・欠陥ヒートマップ・変形伸縮**を目視確認し、腕下げ・胸前交差（`arms_cross`）・ねじれ（`forearm_twist` / `upperarm_roll`）・開脚（`wide_stance`）・FBT座り（`fbt_sit`）・胸揺れ（`breast_bounce`）に破綻があれば手直し後に再検査する。
+- **Pass条件**: `check_mesh.py --check-weights --strict` 合格、ウェイト可視化画像に誤吸着・表裏ズレ・剛体歪みなし、Constraint循環参照0、`05_skinned.blend` 保存。
 
 ---
 
@@ -224,7 +228,8 @@ Unity確認が依頼に含まれる場合に実施する（FBXまでの依頼は
 | シルエット（粘土 4方向） | 胸・腰・背中の不自然な吸い付き、肩先・丈・袖幅のズレ、股間の癒着、左右差の破綻 |
 | 造形（ワイヤー＋表裏 `--face-orientation`） | 赤面（裏返り）、開口部の途切れ・角張り、脇の膜、関節ループ不足、高曲率部の極集中 |
 | 質感（セル調・Unity 3光角＋視点回転） | シームでの柄/縫い線断絶、Normal凹凸反転、影の縞、外せる上着の影残り、モアレ、透過ソート破綻 |
-| 変形・着用（全姿勢＋複合/中間体型） | 肌/内層の黒点・突き抜け、肘・手首のねじれ潰れ、開脚時の中央裂け、浮きすぎ・硬質部品の歪み |
+| ウェイト（`diagnose_topology.py --weights` / `--weight-bone`） | 欠陥マップの赤（未割当/5本以上/未正規化）・マゼンタ（反対側ボーン汚染）・オレンジ（左右非対称）、袖への胴体色混入、スカート中央の脚色割れ、表地と裏地の色ズレ、ボタン等の剛体パーツ内グラデーション |
+| 変形・着用（全姿勢＋複合/中間体型） | 肌/内層の黒点・突き抜け、胸前交差・胸揺れ時の乳ボロン、肘・手首のねじれ潰れ、開脚/FBT座り時の中央裂け、浮きすぎ・硬質部品の歪み |
 
 ---
 
@@ -237,16 +242,16 @@ Unity確認が依頼に含まれる場合に実施する（FBXまでの依頼は
 | `scripts/measure_avatar.py` | モデル／アバターの軸・単位・T/Aポーズ・ボーン・Shape Keys実測と `rig.json` 生成 |
 | `scripts/inspect_avatar.py` | アバター・衣装・静的プロップの読み取り専用検査（面数・VRAM概算・非多様体・ウェイト・循環参照） |
 | `scripts/simulate_cloth.py` | ワールド1mスケール複製での多層Cloth計算と仮ポーズプレビュー |
-| `scripts/check_mesh.py` | 単体・複数パーツのトポロジー・非多様体・シェーディング・UV/共有アトラス・ウェイト対称性・交差・予算検査 |
+| `scripts/check_mesh.py` | 単体・複数パーツのトポロジー・非多様体・シェーディング・UV/共有アトラス・ウェイト（LBS/4本/対称性/汚染）・交差・予算検査 |
 | `scripts/compare_shape.py` | 見本と軽量版の双方向表面距離（p95 / max）測定 |
-| `scripts/diagnose_topology.py` | 境界・引き伸ばし・折れ・静止時比較の変形伸縮・欠陥ハイライト可視化 |
+| `scripts/diagnose_topology.py` | 境界・引き伸ばし・折れ・静止時比較の変形伸縮・欠陥ハイライト・ウェイト色分け/ヒートマップ可視化 |
 | `scripts/render_views.py` | 固定構図4方向・ボーン基準寄り・ワイヤー・セル調・表裏（Face Orientation）撮影 |
 | `scripts/bake_maps.py` | パーツ隔離Cyclesベイク（Tangent Normal OpenGL/DirectX・AO・Curvature、カスタムCage対応） |
 | `scripts/sculpt_folds.py` | `paint.npz` 出力（`--export-only`）および任意補助シワ造形 |
 | `scripts/fold_field.py` | 補助シワ造形・描画の共通計算（単体実行しない） |
 | `scripts/paint_garment.py` | 色・描き影・lilToon用＆PBR用マップ作成、`--guide`/`--check-art`（`uv run` で実行） |
-| `scripts/skin_garment.py` | 物理距離拡散によるウェイト・多層Shape Keys転送、非Deform掃除、対称性チェック |
-| `scripts/check_poses.py` | T/Aポーズ・ねじれ/開脚含む姿勢・複合/中間体型・層間貫通・面交差の統合検査 |
+| `scripts/skin_garment.py` | Robust Weight Transfer（距離・法線フィルタ＋コタンジェント調和補間・陰的平滑）・裏地同期・剛体化・プロキシ転送・ミラー対称化・多層Shape Keys転送 |
+| `scripts/check_poses.py` | T/Aポーズ・VRChat/FBT姿勢（胸前交差・胸揺れ・ねじれ・開脚・あぐら等）・複合/中間体型・層間貫通・面交差の統合検査 |
 | `scripts/export_garment.py` | リグ付き衣装／静的プロップのクリーンFBX書き出し（非Deform整理・任意三角化）と再import照合 |
 | `scripts/OutfitCheck.cs` | Unityバッチでの着せ付け・Animator/WD/Constraint/PhysBone監査・Aポーズ/Mobile対応・Play Mode発振確認 |
 | `scripts/_common.py` / `_rig.py` | スクリプト群の共通ユーティリティ・リグ/ポーズ計算（単体実行しない） |

@@ -15,14 +15,14 @@ Multiple separated parts (absorbs legacy check_parts.py):
 --kind / --kinds accepts: top, outer, skirt, pants, socks, shoes, fitted, trim, accessory,
 hard_surface, prop. Density thresholds automatically scale with avatar height (referenced to 1.30 m)
 when --body or --height is provided so tall or chibi models are evaluated fairly.
---check-weights validates deform-only 4-bone limits, normalization, dust weights, non-deform remnants,
-left/right mirror symmetry, and opposite-side bone bleed.
+--check-weights validates deform-only 4-bone limits, Preserve Volume (LBS parity), normalization,
+dust weights, non-deform remnants, L/R mirror symmetry, and opposite-side bone bleed.
+--strict-symmetry promotes opposite-side bleed and L/R asymmetry to Hard Fail (for symmetric garments).
 --strict exits with code 2 if any Hard Fail (topology, UV, over-budget, or hard weight defect) occurs.
 """
 import argparse
 import math
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -45,6 +45,7 @@ from _common import (  # noqa: E402
     world_height,
     write_json,
 )
+from _rig import mirror_bone_name  # noqa: E402
 
 DUPLICATE_DISTANCE = 1e-5
 SLIVER_AREA = 1e-9
@@ -84,31 +85,6 @@ ATLAS_COLORS = [
     (0.30, 0.50, 0.80), (0.32, 0.68, 0.48), (0.85, 0.65, 0.28), (0.78, 0.38, 0.58),
     (0.55, 0.42, 0.80), (0.28, 0.72, 0.75), (0.85, 0.48, 0.30), (0.58, 0.70, 0.32),
 ]
-
-LEFT_PATTERNS = (
-    (re.compile(r"^(.+)\.L$"), r"\1.R"),
-    (re.compile(r"^(.+)_L$"), r"\1_R"),
-    (re.compile(r"^Left(.+)$"), r"Right\1"),
-    (re.compile(r"^J_Bip_L_(.+)$"), r"J_Bip_R_\1"),
-    (re.compile(r"^mixamorig:Left(.+)$"), r"mixamorig:Right\1"),
-)
-RIGHT_PATTERNS = (
-    (re.compile(r"^(.+)\.R$"), r"\1.L"),
-    (re.compile(r"^(.+)_R$"), r"\1_L"),
-    (re.compile(r"^Right(.+)$"), r"Left\1"),
-    (re.compile(r"^J_Bip_R_(.+)$"), r"J_Bip_L_\1"),
-    (re.compile(r"^mixamorig:Right(.+)$"), r"mixamorig:Left\1"),
-)
-
-
-def _mirror_bone_name(name):
-    for pat, repl in LEFT_PATTERNS:
-        if pat.match(name):
-            return "L", pat.sub(repl, name)
-    for pat, repl in RIGHT_PATTERNS:
-        if pat.match(name):
-            return "R", pat.sub(repl, name)
-    return None, name
 
 
 def intersections(mesh, sample_limit=8):
@@ -226,17 +202,19 @@ def topology(mesh, body, tree, sample_limit=8):
     }
 
 
-def analyze_weights(item, sym_tol_m=0.004, bleed_margin_m=0.015):
-    """Audit deform weights, non-deform remnants, L/R mirror symmetry, and opposite-side bone bleed."""
+def analyze_weights(item, sym_tol_m=0.004, bleed_margin_m=0.012):
+    """Audit deform weights, Preserve Volume (LBS parity), non-deform remnants, L/R symmetry, and bleed."""
     armature = find_armature(item)
     if armature is None:
         return {"weights": "no_armature"}
     deform = {b.name for b in armature.data.bones if b.use_deform}
     group_names = {g.index: g.name for g in item.vertex_groups}
     non_deform_groups = sorted({g.name for g in item.vertex_groups if g.name not in deform})
+    preserve_volume_mods = [m.name for m in item.modifiers if m.type == "ARMATURE" and m.use_deform_preserve_volume]
 
     unassigned = over_four = unnormalized = dust = 0
     bleed_verts = []
+    used_deform = set()
     world_pts = [item.matrix_world @ v.co for v in item.data.vertices]
     vert_weights = []
 
@@ -249,6 +227,7 @@ def analyze_weights(item, sym_tol_m=0.004, bleed_margin_m=0.015):
                     dust += 1
                 if g.weight > 1e-4:
                     wmap[name] = g.weight
+                    used_deform.add(name)
         vert_weights.append(wmap)
         if not wmap:
             unassigned += 1
@@ -261,8 +240,8 @@ def analyze_weights(item, sym_tol_m=0.004, bleed_margin_m=0.015):
         if abs(x) > bleed_margin_m:
             wrong_side = "R" if x > 0 else "L"
             for bname, val in wmap.items():
-                side, _ = _mirror_bone_name(bname)
-                if side == wrong_side and val >= 0.05:
+                side, _ = mirror_bone_name(bname)
+                if side == wrong_side and val >= 0.02:
                     bleed_verts.append({
                         "vert": idx, "bone": bname, "weight": round(val, 3),
                         "world": [round(float(c), 4) for c in world_pts[idx]],
@@ -288,7 +267,7 @@ def analyze_weights(item, sym_tol_m=0.004, bleed_margin_m=0.015):
         # Map left weights to mirrored right bone names and compare L1 difference.
         mapped = {}
         for bname, val in w_left.items():
-            _, mirrored = _mirror_bone_name(bname)
+            _, mirrored = mirror_bone_name(bname)
             mapped[mirrored] = mapped.get(mirrored, 0.0) + val
         diff = 0.5 * sum(abs(mapped.get(k, 0.0) - w_right.get(k, 0.0)) for k in mapped.keys() | w_right.keys())
         if diff > 0.10:
@@ -306,6 +285,9 @@ def analyze_weights(item, sym_tol_m=0.004, bleed_margin_m=0.015):
         "weight_over_4": over_four,
         "weight_unnormalized": unnormalized,
         "weight_dust_entries": dust,
+        "preserve_volume_modifiers": preserve_volume_mods,
+        "used_deform_bone_count": len(used_deform),
+        "used_deform_bones": sorted(used_deform),
         "non_deform_groups": non_deform_groups,
         "opposite_side_bleed": len(bleed_verts),
         "opposite_side_bleed_samples": bleed_verts[:8],
@@ -683,7 +665,7 @@ def uv_verdict(label, stats, tex_size, check_efficiency=False):
     return []
 
 
-def verdicts(report, face_count, budget, kind, height_scale, prefix=""):
+def verdicts(report, face_count, budget, kind, height_scale, prefix="", strict_symmetry=False):
     tag = f"{prefix} " if prefix else ""
     hard_fails = []
     soft_notes = []
@@ -731,19 +713,26 @@ def verdicts(report, face_count, budget, kind, height_scale, prefix=""):
             w_hard.append(f"over_4_influences={report['weight_over_4']}")
         if report["weight_unnormalized"]:
             w_hard.append(f"unnormalized={report['weight_unnormalized']}")
+        if report.get("preserve_volume_modifiers"):
+            # Unity/VRChat SkinnedMeshRenderer uses LBS only; Dual Quaternion masks real joint collapse.
+            w_hard.append(f"preserve_volume_enabled={report['preserve_volume_modifiers']}")
+        if report.get("weight_dust_entries"):
+            w_soft.append(f"dust_entries={report['weight_dust_entries']}")
         if report["non_deform_groups"]:
             w_soft.append(f"non_deform_groups={report['non_deform_groups']}")
         if report["opposite_side_bleed"]:
-            w_soft.append(f"opposite_side_bleed={report['opposite_side_bleed']}")
+            entry = f"opposite_side_bleed={report['opposite_side_bleed']}"
+            (w_hard if strict_symmetry else w_soft).append(entry)
         if report["weight_asymmetric_pairs"]:
-            w_soft.append(f"asymmetric_pairs={report['weight_asymmetric_pairs']} (max={report['weight_max_asymmetry']})")
+            entry = f"asymmetric_pairs={report['weight_asymmetric_pairs']} (max={report['weight_max_asymmetry']})"
+            (w_hard if strict_symmetry else w_soft).append(entry)
         if w_hard:
             print(f"{tag}WEIGHTS FIX:", ", ".join(w_hard + w_soft))
             hard_fails.extend(w_hard)
         elif w_soft:
             print(f"{tag}WEIGHTS ok (notes: {', '.join(w_soft)})")
         else:
-            print(f"{tag}WEIGHTS ok")
+            print(f"{tag}WEIGHTS ok (bones={report.get('used_deform_bone_count', 0)})")
 
     if budget is not None:
         triangles = report["triangles"]
@@ -814,7 +803,9 @@ def main():
     parser.add_argument("--uv-slot", nargs=2, action="append", default=[], metavar=("OBJECT", "INDEX"))
     parser.add_argument("--allow-uv-reuse", action="store_true")
     parser.add_argument("--check-weights", action="store_true",
-                        help="Audit deform weight limits, normalization, symmetry, and opposite-side bleed")
+                        help="Audit deform weight limits, Preserve Volume, normalization, symmetry, and bleed")
+    parser.add_argument("--strict-symmetry", action="store_true",
+                        help="Promote opposite-side bleed and L/R asymmetry to Hard Fail (for symmetric garments)")
     parser.add_argument("--json-out", help="Optional structured JSON output path")
     parser.add_argument("--strict", action="store_true", help="Exit with code 2 on any Hard Fail")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
@@ -857,7 +848,8 @@ def main():
         item, kind, report, face_count, _, _ = results[0]
         peers = [bpy.data.objects[peer] for peer in dict.fromkeys(parse_list_arg(options.atlas_with)) if peer != item.name]
         selections = select_uv_slots([item, *peers], slots) if peers or slots else {}
-        hard_failures.extend(verdicts(report, face_count, options.budget, kind, height_scale))
+        hard_failures.extend(verdicts(report, face_count, options.budget, kind, height_scale,
+                                      strict_symmetry=options.strict_symmetry))
 
         groups = [selections[item.name]] if selections else material_uv_slots(item)
         if len(groups) == 1:
@@ -894,7 +886,8 @@ def main():
         for item, kind, report, face_count, _, mat_names in results:
             is_shared = options.shared_uv or any(mat_counts.get(m, 0) > 1 for m in mat_names)
             hard_failures.extend(
-                f"{item.name}: {f}" for f in verdicts(report, face_count, None, kind, height_scale, prefix=item.name)
+                f"{item.name}: {f}" for f in verdicts(report, face_count, None, kind, height_scale,
+                                                      prefix=item.name, strict_symmetry=options.strict_symmetry)
             )
             groups = material_uv_slots(item)
             if len(groups) == 1:

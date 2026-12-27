@@ -167,6 +167,10 @@ def _mesh_info(obj, depsgraph, merge_dist, mode):
     arm = find_armature(obj)
     info["skinned"] = bool(arm or me.shape_keys)
     if arm:
+        pv_mods = [m.name for m in obj.modifiers if m.type == "ARMATURE" and m.use_deform_preserve_volume]
+        if pv_mods:
+            add("ArmatureのPreserve Volume有効(UnityはLBSのため変形ズレ): " + ", ".join(pv_mods))
+            add_hard("preserve_volume_enabled")
         deform = {b.name for b in arm.data.bones if b.use_deform}
         groups = {g.index for g in obj.vertex_groups if g.name in deform}
         non_deform = [g.name for g in obj.vertex_groups if g.name not in deform]

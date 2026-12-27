@@ -345,6 +345,190 @@ assign_body_weights(shirt_a, arm_a, a_map)
 bpy.context.view_layer.objects.active = shirt_a
 bpy.ops.object.mode_set(mode="EDIT")
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "synthetic_apose.blend"))
+
+# --- Fixture C: Realistic Weight Cases (legs+arms, Plum-style infix Breast_L.001, lining, rigid buttons, skirt proxy) ---
+clear_scene()
+w_bones = [
+    ("Hips", None, (0, 0, 0.72), (0, 0, 0.76)),
+    ("Spine", "Hips", (0, 0, 0.76), (0, 0, 0.84)),
+    ("Chest", "Spine", (0, 0, 0.84), (0, 0, 0.98)),
+    ("Neck", "Chest", (0, 0, 0.98), (0, 0, 1.05)),
+    ("Head", "Neck", (0, 0, 1.05), (0, 0, 1.22)),
+    ("Breast_L_Root", "Chest", (0.04, -0.04, 0.90), (0.04, -0.07, 0.90)),
+    ("Breast_L.001", "Breast_L_Root", (0.04, -0.07, 0.90), (0.04, -0.11, 0.90)),
+    ("Breast_R_Root", "Chest", (-0.04, -0.04, 0.90), (-0.04, -0.07, 0.90)),
+    ("Breast_R.001", "Breast_R_Root", (-0.04, -0.07, 0.90), (-0.04, -0.11, 0.90)),
+    ("Shoulder.L", "Chest", (0.03, 0, 0.96), (0.08, 0, 0.96)),
+    ("UpperArm.L", "Shoulder.L", (0.08, 0, 0.96), (0.28, 0, 0.96)),
+    ("LowerArm.L", "UpperArm.L", (0.28, 0, 0.96), (0.44, 0, 0.96)),
+    ("Hand.L", "LowerArm.L", (0.44, 0, 0.96), (0.52, 0, 0.96)),
+    ("Shoulder.R", "Chest", (-0.03, 0, 0.96), (-0.08, 0, 0.96)),
+    ("UpperArm.R", "Shoulder.R", (-0.08, 0, 0.96), (-0.28, 0, 0.96)),
+    ("LowerArm.R", "UpperArm.R", (-0.28, 0, 0.96), (-0.44, 0, 0.96)),
+    ("Hand.R", "LowerArm.R", (-0.44, 0, 0.96), (-0.52, 0, 0.96)),
+    ("UpperLeg.L", "Hips", (0.055, 0, 0.70), (0.055, 0, 0.38)),
+    ("LowerLeg.L", "UpperLeg.L", (0.055, 0, 0.38), (0.055, 0, 0.05)),
+    ("Foot.L", "LowerLeg.L", (0.055, 0, 0.05), (0.055, -0.08, 0.02)),
+    ("Toe.L", "Foot.L", (0.055, -0.08, 0.02), (0.055, -0.13, 0.02)),
+    ("UpperLeg.R", "Hips", (-0.055, 0, 0.70), (-0.055, 0, 0.38)),
+    ("LowerLeg.R", "UpperLeg.R", (-0.055, 0, 0.38), (-0.055, 0, 0.05)),
+    ("Foot.R", "LowerLeg.R", (-0.055, 0, 0.05), (-0.055, -0.08, 0.02)),
+    ("Toe.R", "Foot.R", (-0.055, -0.08, 0.02), (-0.055, -0.13, 0.02)),
+]
+arm_w = build_armature("Armature", w_bones)
+
+# Build subdivided multi-limb synthetic body (torso + two legs with crotch gap + two arms)
+# so weight bands across Hips/Spine/Chest/UpperLeg/UpperArm are realistic.
+def add_tube_to_bmesh(bm, p0, p1, radius, segs=16, rings=10):
+    v0, v1 = Vector(p0), Vector(p1)
+    axis = v1 - v0
+    length = axis.length
+    z_dir = axis.normalized()
+    ref = Vector((0, 0, 1)) if abs(z_dir.z) < 0.9 else Vector((1, 0, 0))
+    x_dir = ref.cross(z_dir).normalized()
+    y_dir = z_dir.cross(x_dir).normalized()
+    ring_verts = []
+    for r in range(rings + 1):
+        c = v0 + z_dir * (length * r / rings)
+        ring = []
+        for s in range(segs):
+            ang = 2 * math.pi * s / segs
+            ring.append(bm.verts.new(c + (x_dir * math.cos(ang) + y_dir * math.sin(ang)) * radius))
+        ring_verts.append(ring)
+    for r in range(rings):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            bm.faces.new((ring_verts[r][s], ring_verts[r][sn], ring_verts[r + 1][sn], ring_verts[r + 1][s]))
+    bm.faces.new(list(reversed(ring_verts[0])))
+    bm.faces.new(ring_verts[-1])
+
+bm_body = bmesh.new()
+add_tube_to_bmesh(bm_body, (0, 0, 0.70), (0, 0, 1.02), 0.10, segs=24, rings=12)
+for sx in (0.055, -0.055):
+    add_tube_to_bmesh(bm_body, (sx, 0, 0.05), (sx, 0, 0.68), 0.042, segs=16, rings=12)
+for sx in (1.0, -1.0):
+    add_tube_to_bmesh(bm_body, (sx * 0.11, 0, 0.95), (sx * 0.44, 0, 0.95), 0.032, segs=12, rings=10)
+bmesh.ops.recalc_face_normals(bm_body, faces=bm_body.faces[:])
+body_w_mesh = bpy.data.meshes.new("Body_base")
+bm_body.to_mesh(body_w_mesh)
+bm_body.free()
+body_w = bpy.data.objects.new("Body_base", body_w_mesh)
+bpy.context.scene.collection.objects.link(body_w)
+add_uv_grid(body_w.data, 0.02, 0.98, 0.02, 0.98)
+body_w.parent = arm_w
+body_w.modifiers.new("Armature", "ARMATURE").object = arm_w
+w_groups = {n: body_w.vertex_groups.new(name=n) for n, _, _, _ in w_bones}
+for v in body_w.data.vertices:
+    p = v.co
+    if p.z < 0.69:
+        side = "L" if p.x >= 0 else "R"
+        if p.z < 0.38:
+            w_groups[f"LowerLeg.{side}"].add([v.index], 1.0, "REPLACE")
+        else:
+            w_groups[f"UpperLeg.{side}"].add([v.index], 1.0, "REPLACE")
+    elif abs(p.x) > 0.11:
+        side = "L" if p.x >= 0 else "R"
+        if abs(p.x) > 0.28:
+            w_groups[f"LowerArm.{side}"].add([v.index], 1.0, "REPLACE")
+        else:
+            w_groups[f"UpperArm.{side}"].add([v.index], 1.0, "REPLACE")
+    elif p.z < 0.78:
+        w_groups["Hips"].add([v.index], 0.5, "REPLACE")
+        w_groups["Spine"].add([v.index], 0.5, "REPLACE")
+    elif p.z < 0.86:
+        w_groups["Spine"].add([v.index], 1.0, "REPLACE")
+    else:
+        if p.y < -0.05 and p.x > 0.02:
+            w_groups["Breast_L.001"].add([v.index], 0.65, "REPLACE")
+            w_groups["Chest"].add([v.index], 0.35, "REPLACE")
+        elif p.y < -0.05 and p.x < -0.02:
+            w_groups["Breast_R.001"].add([v.index], 0.65, "REPLACE")
+            w_groups["Chest"].add([v.index], 0.35, "REPLACE")
+        else:
+            w_groups["Chest"].add([v.index], 1.0, "REPLACE")
+add_body_shape_keys(body_w)
+
+# Garment with outer shell + reversed-normal interior lining + 2 detached rigid button cubes + InpaintMask.
+bm_g = bmesh.new()
+# Outer shell cylinder around torso (z=0.70..0.99, r=0.112).
+outer_rings = []
+for r_i in range(11):
+    z = 0.70 + 0.29 * (r_i / 10.0)
+    ring = [bm_g.verts.new((0.112 * math.cos(2 * math.pi * s / 20),
+                            0.112 * math.sin(2 * math.pi * s / 20), z)) for s in range(20)]
+    outer_rings.append(ring)
+for r_i in range(10):
+    for s in range(20):
+        sn = (s + 1) % 20
+        bm_g.faces.new((outer_rings[r_i][s], outer_rings[r_i][sn], outer_rings[r_i + 1][sn], outer_rings[r_i + 1][s]))
+bmesh.ops.recalc_face_normals(bm_g, faces=bm_g.faces[:])
+outer_vert_count = len(bm_g.verts)
+
+# Interior lining cylinder (r=0.108, reversed normals facing inward!).
+lining_rings = []
+for r_i in range(5):
+    z = 0.72 + 0.24 * (r_i / 4.0)
+    ring = [bm_g.verts.new((0.108 * math.cos(2 * math.pi * s / 20),
+                            0.108 * math.sin(2 * math.pi * s / 20), z)) for s in range(20)]
+    lining_rings.append(ring)
+lining_faces = []
+for r_i in range(4):
+    for s in range(20):
+        sn = (s + 1) % 20
+        lining_faces.append(
+            bm_g.faces.new((lining_rings[r_i][sn], lining_rings[r_i][s], lining_rings[r_i + 1][s], lining_rings[r_i + 1][sn]))
+        )
+lining_end = len(bm_g.verts)
+
+# Two rigid button cubes on the front seam crossing Spine/Chest boundary (z=0.84 and z=0.90).
+bmesh.ops.create_cube(bm_g, size=0.016, matrix=Matrix.Translation((0.0, -0.122, 0.84)))
+btn1_end = len(bm_g.verts)
+bmesh.ops.create_cube(bm_g, size=0.016, matrix=Matrix.Translation((0.0, -0.122, 0.90)))
+btn2_end = len(bm_g.verts)
+
+g_mesh = bpy.data.meshes.new("FittedCoat")
+bm_g.to_mesh(g_mesh)
+bm_g.free()
+coat = bpy.data.objects.new("FittedCoat", g_mesh)
+bpy.context.scene.collection.objects.link(coat)
+add_uv_grid(coat.data, 0.02, 0.98, 0.02, 0.98)
+coat.data.materials.append(bpy.data.materials.new("CoatMat"))
+vg_inpaint = coat.vertex_groups.new(name="InpaintMask")
+vg_lining = coat.vertex_groups.new(name="Lining")
+vg_rigid = coat.vertex_groups.new(name="RigidButtons")
+for i in range(outer_vert_count):
+    if 0.82 <= coat.data.vertices[i].co.z <= 0.87 and abs(coat.data.vertices[i].co.x) > 0.08:
+        vg_inpaint.add([i], 1.0, "REPLACE")
+vg_lining.add(list(range(outer_vert_count, lining_end)), 1.0, "REPLACE")
+vg_rigid.add(list(range(lining_end, btn2_end)), 1.0, "REPLACE")
+
+# Separate reversed-normal lining object for --lining-from test.
+sep_lining = make_cylinder_shell("SepLining", 0.107, 0.72, 0.96, segs=20, rings=6)
+bm_sl = bmesh.new()
+bm_sl.from_mesh(sep_lining.data)
+bmesh.ops.reverse_faces(bm_sl, faces=bm_sl.faces[:])
+bm_sl.to_mesh(sep_lining.data)
+bm_sl.free()
+add_uv_grid(sep_lining.data, 0.02, 0.98, 0.02, 0.98)
+sep_lining.data.materials.append(bpy.data.materials.new("LiningMat"))
+
+# Skirt proxy (weighted purely to Hips) + flared pleated skirt mesh far from legs for --proxy-source test.
+skirt_proxy = make_cylinder_shell("SkirtProxy", 0.14, 0.42, 0.74, segs=16, rings=6)
+skirt_proxy.parent = arm_w
+skirt_proxy.modifiers.new("Armature", "ARMATURE").object = arm_w
+sp_vg = skirt_proxy.vertex_groups.new(name="Hips")
+sp_vg.add(list(range(len(skirt_proxy.data.vertices))), 1.0, "REPLACE")
+
+flared_skirt = make_cylinder_shell("FlaredSkirt", 0.155, 0.42, 0.74, segs=24, rings=8)
+add_uv_grid(flared_skirt.data, 0.02, 0.98, 0.02, 0.98)
+flared_skirt.data.materials.append(bpy.data.materials.new("SkirtMat"))
+
+# Deliberately pre-attach an Armature modifier with Preserve Volume = True on FittedCoat to test auto-disable!
+pv_mod = coat.modifiers.new("Armature", "ARMATURE")
+pv_mod.object = arm_w
+pv_mod.use_deform_preserve_volume = True
+
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out_dir, "synthetic_weight_cases.blend"))
 print("FIXTURES_READY")
 '''
 
@@ -710,6 +894,156 @@ def main():
         )
         assert "REIMPORT matches" in out
         print("PASS export_garment.py (rigged + Pin strip + triangulate + static prop + reimport verify)")
+
+        # 13. Realistic VRC Weight Transfer & Audit Regression Suite
+        #     (Robust Weight Transfer + InpaintMask + Lining Sync + Rigid Centroid + Proxy Source +
+        #      Mirror-X + Plum Infix Mirror Regex + Preserve Volume Hard Fail + Weight Heatmaps + VRC Poses)
+        w_blend = tmp_path / "synthetic_weight_cases.blend"
+        w_skinned = tmp_path / "weight_cases_skinned.blend"
+        out, _ = run_cmd(
+            blender_cmd(blender, w_blend, SCRIPTS_DIR / "skin_garment.py",
+                        ["--body", "Body_base", "--garment", "FittedCoat", "--fit", "fitted",
+                         "--inpaint-mask", "InpaintMask", "--lining-group", "Lining",
+                         "--rigid-groups", "RigidButtons", "--rigid-mode", "centroid",
+                         "--breast-dampen", "0.4", "--mirror-x", "--keys", "Breasts_big",
+                         "--clean-non-deform", "--check-symmetry", "--out", w_skinned]),
+            label="skin_garment_robust_coat",
+        )
+        assert "TRANSFER FittedCoat fit=fitted" in out and "inpainted=" in out
+        assert "BREAST_DAMPEN FittedCoat factor=0.4" in out and "Breast_L.001" in out
+        assert "RIGID FittedCoat group=RigidButtons mode=centroid islands=2" in out
+        assert "LINING_SYNC FittedCoat" in out
+        assert "MIRROR_X FittedCoat" in out
+        assert "NOTE disabled Preserve Volume" in out
+
+        # Verify rigid button islands each hold uniform weights and mirror-x / strict-symmetry passes!
+        w_check_json = tmp_path / "coat_weights.json"
+        run_cmd(
+            blender_cmd(blender, w_skinned, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "FittedCoat", "--body", "Body_base",
+                         "--check-weights", "--strict-symmetry", "--strict", "--json-out", w_check_json]),
+            label="check_mesh_coat_strict_symmetry",
+        )
+        coat_rep = json.loads(w_check_json.read_text(encoding="utf-8"))["parts"]["FittedCoat"]
+        assert coat_rep["opposite_side_bleed"] == 0, coat_rep
+        assert coat_rep["weight_asymmetric_pairs"] == 0, coat_rep
+        assert coat_rep["preserve_volume_modifiers"] == [], coat_rep
+        assert coat_rep["weight_dust_entries"] == 0, coat_rep
+
+        # Test separate --lining-from and --proxy-source on the same file.
+        w_lining = tmp_path / "weight_cases_lining.blend"
+        out_l, _ = run_cmd(
+            blender_cmd(blender, w_skinned, SCRIPTS_DIR / "skin_garment.py",
+                        ["--body", "Body_base", "--garment", "SepLining", "--lining-from", "FittedCoat",
+                         "--clean-non-deform", "--out", w_lining]),
+            label="skin_garment_lining_from",
+        )
+        assert "LINING_FROM SepLining <- FittedCoat" in out_l
+
+        w_proxy = tmp_path / "weight_cases_proxy.blend"
+        out_p, _ = run_cmd(
+            blender_cmd(blender, w_lining, SCRIPTS_DIR / "skin_garment.py",
+                        ["--body", "Body_base", "--garment", "FlaredSkirt", "--proxy-source", "SkirtProxy",
+                         "--fit", "fitted", "--clean-non-deform", "--out", w_proxy]),
+            label="skin_garment_proxy_source",
+        )
+        assert "WEIGHTS FlaredSkirt groups ['Hips']" in out_p, out_p
+
+        # Verify rigid uniformity inside each button island + Plum infix mirror regex unit checks.
+        verify_py = tmp_path / "verify_weight_invariants.py"
+        verify_py.write_text(
+            "import sys, bpy, numpy as np\n"
+            f"sys.path.insert(0, r'{SCRIPTS_DIR}')\n"
+            "from _rig import mirror_bone_name, is_breast_bone\n"
+            "assert mirror_bone_name('Breast_L_Root') == ('L', 'Breast_R_Root')\n"
+            "assert mirror_bone_name('Breast_L.001') == ('L', 'Breast_R.001')\n"
+            "assert mirror_bone_name('Breast_R.002') == ('R', 'Breast_L.002')\n"
+            "assert mirror_bone_name('Skirt_L_01') == ('L', 'Skirt_R_01')\n"
+            "assert mirror_bone_name('J_Sec_L_Bust1') == ('L', 'J_Sec_R_Bust1')\n"
+            "assert mirror_bone_name('LowerLeg.L') == ('L', 'LowerLeg.R')\n"
+            "assert mirror_bone_name('Chest') == (None, 'Chest')\n"
+            "assert mirror_bone_name('Collar') == (None, 'Collar')\n"
+            "assert mirror_bone_name('Tail.001') == (None, 'Tail.001')\n"
+            "assert is_breast_bone('Breast_L.001') and is_breast_bone('breast.r') and not is_breast_bone('Chest')\n"
+            "coat = bpy.data.objects['FittedCoat']\n"
+            "gnames = {g.index: g.name for g in coat.vertex_groups}\n"
+            "def wvec(vi): return {gnames[g.group]: round(g.weight, 5) for g in coat.data.vertices[vi].groups if g.weight > 0}\n"
+            "# Last 16 vertices are the 2 rigid 8-vert button cubes.\n"
+            "n = len(coat.data.vertices)\n"
+            "b1 = [wvec(i) for i in range(n - 16, n - 8)]\n"
+            "b2 = [wvec(i) for i in range(n - 8, n)]\n"
+            "assert all(w == b1[0] for w in b1), f'Button 1 non-rigid: {b1}'\n"
+            "assert all(w == b2[0] for w in b2), f'Button 2 non-rigid: {b2}'\n"
+            "assert 'UpperLeg.L' not in b1[0] and 'UpperLeg.R' not in b1[0], f'Button 1 leg leak: {b1[0]}'\n"
+            "assert 'UpperLeg.L' not in b2[0] and 'UpperLeg.R' not in b2[0], f'Button 2 leg leak: {b2[0]}'\n"
+            "print('WEIGHT_INVARIANTS_OK')\n",
+            encoding="utf-8",
+        )
+        out_v, _ = run_cmd(blender_cmd(blender, w_proxy, verify_py, []), label="verify_weight_invariants")
+        assert "WEIGHT_INVARIANTS_OK" in out_v
+
+        # Verify Preserve Volume = True & Plum infix opposite-side bleed fail --strict checks!
+        sabotage_py = tmp_path / "sabotage_weights.py"
+        sabotage_py.write_text(
+            "import bpy\n"
+            "coat = bpy.data.objects['FittedCoat']\n"
+            "coat.modifiers['Armature'].use_deform_preserve_volume = True\n"
+            "vg_r = coat.vertex_groups.get('Breast_R.001') or coat.vertex_groups.new(name='Breast_R.001')\n"
+            "for v in coat.data.vertices:\n"
+            "    if v.co.x > 0.05:\n"
+            "        vg_r.add([v.index], 0.35, 'REPLACE')\n"
+            "        break\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath)\n",
+            encoding="utf-8",
+        )
+        sab_blend = tmp_path / "sabotaged.blend"
+        shutil.copy2(w_proxy, sab_blend)
+        run_cmd(blender_cmd(blender, sab_blend, sabotage_py, []), label="sabotage_weights")
+        sab_json = tmp_path / "sab_check.json"
+        run_cmd(
+            blender_cmd(blender, sab_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "FittedCoat", "--check-weights", "--strict-symmetry", "--strict",
+                         "--json-out", sab_json]),
+            expect_code=2,
+            label="check_mesh_preserve_volume_and_plum_bleed",
+        )
+        sab_rep = json.loads(sab_json.read_text(encoding="utf-8"))["parts"]["FittedCoat"]
+        assert sab_rep["preserve_volume_modifiers"] == ["Armature"], sab_rep
+        assert sab_rep["opposite_side_bleed"] >= 1, sab_rep
+        run_cmd(
+            blender_cmd(blender, sab_blend, SCRIPTS_DIR / "inspect_avatar.py",
+                        ["--mode", "outfit", "--strict"]),
+            expect_code=2,
+            label="inspect_avatar_preserve_volume_fail",
+        )
+
+        # Verify diagnose_topology.py --weights & --weight-bone visualization!
+        w_vis_dir = tmp_path / "weight_vis"
+        run_cmd(
+            blender_cmd(blender, w_proxy, SCRIPTS_DIR / "diagnose_topology.py",
+                        ["--garment", "FittedCoat", "--pose", "arms_down",
+                         "--weights", "--weight-bone", "Chest", "--resolution", "256", "--out", w_vis_dir]),
+            label="diagnose_topology_weights_vis",
+        )
+        for fname in ("arms_down_weights_bones_front.png", "arms_down_weights_health_front.png",
+                      "arms_down_wbone_Chest_front.png", "arms_down.json"):
+            assert (w_vis_dir / fname).exists(), f"Missing {fname}"
+        assert "weights" in json.loads((w_vis_dir / "arms_down.json").read_text(encoding="utf-8"))
+
+        # Verify new VRC/FBT extended poses & automatic Breasts_big x breast_bounce/arms_cross evaluation!
+        vrc_pose_json = tmp_path / "vrc_poses.json"
+        out_vp, _ = run_cmd(
+            blender_cmd(blender, w_proxy, SCRIPTS_DIR / "check_poses.py",
+                        ["--body", "Body_base", "--garment", "FittedCoat",
+                         "--poses", "arms_down,arms_cross,arms_overhead,breast_bounce,fbt_sit,back_bend,neck_turn,wrist_ankle",
+                         "--keys", "Breasts_big", "--no-render", "--report", vrc_pose_json,
+                         "--out", tmp_path / "vrc_poses"]),
+            label="check_poses_vrc_extended",
+        )
+        assert "POSE breast_bounce" in out_vp and "POSE arms_cross" in out_vp and "POSE fbt_sit" in out_vp
+        assert "POSE Breasts_big_breast_bounce" in out_vp and "POSE Breasts_big_arms_cross" in out_vp
+        print("PASS VRC Robust Weight Transfer, rigid/lining/proxy/mirror, Plum infix bleed, Preserve Volume, "
+              "weight heatmaps & VRC/FBT poses")
 
     print("\nALL SYNTHETIC REGRESSION TESTS PASSED!")
 

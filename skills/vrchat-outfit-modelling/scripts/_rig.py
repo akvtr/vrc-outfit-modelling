@@ -20,10 +20,13 @@ from _common import ensure_pose_mode_eval  # noqa: E402
 # Canonical pose library for a T-pose rig facing -Y with +Z up and left arm along +X.
 # Each entry maps canonical bone -> (axis, degrees) or (axis, left_deg, right_deg).
 # Paired bones mirror Y and Z rotations on the right side (except 3-tuple explicit angles).
+# Append '#2' (or '_roll') to apply a second world-axis rotation to the same bone.
 CORE_POSES = {
     "rest": {},
-    "arms_down": {"Shoulder": ("Y", 8), "UpperArm": ("Y", 62)},
-    "arms_up": {"Shoulder": ("Y", -20), "UpperArm": ("Y", -50)},
+    # 72 deg + 10 deg clavicle reaches natural resting arm hang (~82 deg) to expose armpit/sleeve clipping.
+    "arms_down": {"Shoulder": ("Y", 10), "UpperArm": ("Y", 72)},
+    # 80 deg + 25 deg clavicle tests real overhead shoulder/armpit stretch rather than shallow lifts.
+    "arms_up": {"Shoulder": ("Y", -25), "UpperArm": ("Y", -80)},
     "arms_forward": {"Shoulder": ("Z", -12), "UpperArm": ("Z", -70)},
     "elbows_bent": {"Shoulder": ("Y", 8), "UpperArm": ("Y", 65), "LowerArm": ("X", -115)},
     "squat": {"UpperLeg": ("X", -95), "LowerLeg": ("X", 110), "Spine": ("X", 20), "UpperArm": ("Y", 50)},
@@ -40,9 +43,97 @@ EXTENDED_POSES = {
     "forearm_twist": {"Shoulder": ("Y", 6), "UpperArm": ("Y", 55), "LowerArm": ("Z", 110)},
     "upperarm_roll": {"Shoulder": ("Z", -10), "UpperArm": ("Z", -60), "UpperArm_roll": ("Y", 55)},
     "wide_stance": {"UpperLeg": ("Y", 32), "UpperArm": ("Y", 50)},
+    # VRChat-specific high-frequency VR & FBT poses.
+    "arms_cross": {"Shoulder": ("Z", -16), "UpperArm": ("Y", 42), "UpperArm#2": ("Z", -68), "LowerArm": ("Z", -85)},
+    "arms_overhead": {"Shoulder": ("Y", -32), "UpperArm": ("Y", -105)},
+    "neck_turn": {"Neck": ("Z", 28), "Head": ("Z", 35), "Neck#2": ("X", 18), "UpperArm": ("Y", 70)},
+    "wrist_ankle": {"UpperArm": ("Y", 68), "LowerArm": ("X", -55), "Hand": ("Y", 45),
+                    "Foot": ("X", 35), "Toes": ("X", -25)},
+    "fbt_sit": {"UpperLeg": ("X", -85), "UpperLeg#2": ("Y", 32), "LowerLeg": ("X", 115),
+                "Spine": ("X", 12), "UpperArm": ("Y", 65)},
+    "back_bend": {"Spine": ("X", -18), "Chest": ("X", -18), "UpperArm": ("Y", 58)},
+    # Tests dynamic breast PhysBone droop + sway against garment chest weighting (especially --breast-dampen).
+    "breast_bounce": {"Breast": ("X", 24), "Breast#2": ("Z", 14), "UpperArm": ("Y", 65)},
 }
 
 ALL_POSES = {**CORE_POSES, **EXTENDED_POSES}
+
+# Case-insensitive prefixes used to locate breast PhysBone chains across VRChat/VRM avatars.
+DEFAULT_BREAST_PREFIXES = (
+    "Breast_", "Breast.", "Bust_", "Bust.", "Mune_", "Mune.", "Oppai_", "Oppai.",
+    "Chichi_", "Chest_L", "Chest_R", "Chest.L", "Chest.R", "J_Sec_L_Bust", "J_Sec_R_Bust",
+)
+
+# Comprehensive L/R mirror patterns supporting suffix (.L/_L/-L), prefix (Left/L_/J_Bip_L_),
+# and infix (_L_/_L./.L.) naming such as Plum's Breast_L_Root, Breast_L.001, and Skirt_L_01.
+_LEFT_MIRROR_PATTERNS = (
+    (re.compile(r"^(.+)\.L$"), r"\1.R"),
+    (re.compile(r"^(.+)_L$"), r"\1_R"),
+    (re.compile(r"^(.+)-L$"), r"\1-R"),
+    (re.compile(r"^(.+)\.l$"), r"\1.r"),
+    (re.compile(r"^(.+)_l$"), r"\1_r"),
+    (re.compile(r"^J_([A-Za-z]+)_L_(.+)$"), r"J_\1_R_\2"),
+    (re.compile(r"^mixamorig:Left(.+)$"), r"mixamorig:Right\1"),
+    (re.compile(r"^Left(.+)$"), r"Right\1"),
+    (re.compile(r"^(.+[._-])Left([._-].*|$)$"), r"\1Right\2"),
+    (re.compile(r"^L([._-].+)$"), r"R\1"),
+    (re.compile(r"^(.+?[._-])L([._-].+)$"), r"\1R\2"),
+    (re.compile(r"^(.+?[._-])l([._-].+)$"), r"\1r\2"),
+)
+_RIGHT_MIRROR_PATTERNS = (
+    (re.compile(r"^(.+)\.R$"), r"\1.L"),
+    (re.compile(r"^(.+)_R$"), r"\1_L"),
+    (re.compile(r"^(.+)-R$"), r"\1-L"),
+    (re.compile(r"^(.+)\.r$"), r"\1.l"),
+    (re.compile(r"^(.+)_r$"), r"\1_l"),
+    (re.compile(r"^J_([A-Za-z]+)_R_(.+)$"), r"J_\1_L_\2"),
+    (re.compile(r"^mixamorig:Right(.+)$"), r"mixamorig:Left\1"),
+    (re.compile(r"^Right(.+)$"), r"Left\1"),
+    (re.compile(r"^(.+[._-])Right([._-].*|$)$"), r"\1Left\2"),
+    (re.compile(r"^R([._-].+)$"), r"L\1"),
+    (re.compile(r"^(.+?[._-])R([._-].+)$"), r"\1L\2"),
+    (re.compile(r"^(.+?[._-])r([._-].+)$"), r"\1l\2"),
+)
+
+
+def mirror_bone_name(name):
+    """Return (side, mirrored_name) where side is 'L', 'R', or None for center bones."""
+    for pat, repl in _LEFT_MIRROR_PATTERNS:
+        if pat.match(name):
+            return "L", pat.sub(repl, name)
+    for pat, repl in _RIGHT_MIRROR_PATTERNS:
+        if pat.match(name):
+            return "R", pat.sub(repl, name)
+    return None, name
+
+
+def is_breast_bone(name, prefixes=DEFAULT_BREAST_PREFIXES):
+    """Case-insensitive check for breast physics/deform bones across avatar naming schemes."""
+    low = name.lower()
+    for p in prefixes:
+        if p and low.startswith(p.lower()):
+            return True
+    return False
+
+
+def find_breast_roots(armature, prefixes=DEFAULT_BREAST_PREFIXES):
+    """Find top-most breast bones (paired by L/R side) to pose dynamic breast bounce."""
+    if armature is None or armature.type != "ARMATURE":
+        return []
+    roots = []
+    for bone in armature.data.bones:
+        if not is_breast_bone(bone.name, prefixes):
+            continue
+        # Only pose the root of each breast chain so child segments follow naturally.
+        if bone.parent and is_breast_bone(bone.parent.name, prefixes):
+            continue
+        side, _ = mirror_bone_name(bone.name)
+        if side is None:
+            head_x = (armature.matrix_world @ bone.head_local).x
+            side = "L" if head_x >= 0 else "R"
+        roots.append((bone.name, side))
+    return roots
+
 
 # Common naming aliases for auto-detection across VRChat, VRoid/VRM, Mixamo, and Blender rigs.
 UNPAIRED_ALIASES = {
@@ -67,6 +158,8 @@ PAIRED_ALIASES = {
     "LowerLeg": ("{0}.{1}", "{0}_{1}", "{2}{0}", "J_Bip_{1}_{0}", "mixamorig:{2}Leg",
                  "Knee.{1}", "Shin.{1}", "shin.{1}", "Lower_Leg.{1}", "Lower_Leg_{1}"),
     "Foot": ("{0}.{1}", "{0}_{1}", "{2}{0}", "J_Bip_{1}_{0}", "mixamorig:{2}Foot", "Ankle.{1}", "foot.{1}"),
+    "Toes": ("Toe.{1}", "Toe_{1}", "{0}.{1}", "{0}_{1}", "{2}ToeBase", "J_Bip_{1}_ToeBase",
+             "mixamorig:{2}ToeBase", "toe.{1}", "toes.{1}"),
 }
 
 FRONT_TO_YAW_DEG = {
@@ -274,14 +367,25 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
     missing = []
 
     for raw_name, spec in pose.items():
-        # Strip optional suffix like "UpperArm_roll" so a second rotation can target the same bone.
-        canonical = raw_name.split("_", 1)[0] if raw_name.endswith("_roll") else raw_name
+        # Strip optional suffix like "UpperArm#2" or "UpperArm_roll" so multiple rotations can target one bone.
+        is_secondary = "#" in raw_name or raw_name.endswith("_roll")
+        canonical = raw_name.split("#", 1)[0]
+        if canonical.endswith("_roll"):
+            canonical = canonical[:-5]
         axis_name = spec[0]
         axis_vec = _axis_vector(axis_name, front_axis)
 
+        if canonical == "Breast":
+            _, degrees = spec[:2]
+            for bname, side in find_breast_roots(armature):
+                sign = 1 if side == "L" else -1
+                deg = degrees if axis_name == "X" else degrees * sign
+                rotate_bone_world(armature, bname, axis_vec, deg)
+            continue
+
         if len(spec) == 3:
             _, left_deg, right_deg = spec
-            if canonical == "UpperArm" and axis_name == "Y" and a_pose_deg:
+            if canonical == "UpperArm" and axis_name == "Y" and a_pose_deg and not is_secondary:
                 left_deg = left_deg - a_pose_deg
                 right_deg = right_deg + a_pose_deg
             for side, deg in (("L", left_deg), ("R", right_deg)):
@@ -303,7 +407,7 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
             continue
 
         adj_deg = degrees
-        if canonical == "UpperArm" and axis_name == "Y" and a_pose_deg and not raw_name.endswith("_roll"):
+        if canonical == "UpperArm" and axis_name == "Y" and a_pose_deg and not is_secondary:
             # Compensate for A-pose rest angle so arms_down / arms_up reach the same world angle.
             adj_deg = degrees - a_pose_deg
         found_any = False
