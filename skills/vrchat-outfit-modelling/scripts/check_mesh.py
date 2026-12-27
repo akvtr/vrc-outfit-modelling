@@ -764,6 +764,8 @@ def inspect_single_mesh(name, body=None, check_weights=False):
     mesh.transform(item.matrix_world)
     if item.matrix_world.determinant() < 0:
         bmesh.ops.reverse_faces(mesh, faces=mesh.faces[:])
+    # Ray directions and fold angles must use normals in the transformed space.
+    mesh.normal_update()
     inside, between, tree, self_samples = intersections(mesh)
     report = {
         "triangles": sum(len(f.verts) - 2 for f in mesh.faces),

@@ -247,6 +247,11 @@ bm.to_mesh(prop_mesh)
 bm.free()
 prop = bpy.data.objects.new("StaticBox", prop_mesh)
 bpy.context.scene.collection.objects.link(prop)
+# Keep a rotated copy to expose stale local normals in world-space visibility tests.
+rotated = prop.copy()
+rotated.name = "RotatedBox"
+rotated.rotation_euler.x = math.pi
+bpy.context.scene.collection.objects.link(rotated)
 add_uv_grid(prop.data, 0.05, 0.95, 0.05, 0.95)
 prop.data.materials.append(bpy.data.materials.new("PropMat"))
 
@@ -493,6 +498,12 @@ def main():
                         ["--garment", "StaticBox", "--kind", "hard_surface", "--strict"]),
             label="check_mesh_hard_surface",
         )
+        out, _ = run_cmd(
+            blender_cmd(blender, t_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "RotatedBox", "--kind", "hard_surface", "--strict"]),
+            label="check_mesh_rotated_normals",
+        )
+        assert "CHECK turned_over_faces 0" in out
         bad_json = tmp_path / "mesh_bad.json"
         out, _ = run_cmd(
             blender_cmd(blender, t_blend, SCRIPTS_DIR / "check_mesh.py",
