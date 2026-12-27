@@ -161,7 +161,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
    - `uv run paint_garment.py --data build/paint.npz --paint config/paint.json --out build/textures/Outfit_Color.png --baked-normal build/bakes/Outfit_BakedNormal.png --baked-ao build/bakes/Outfit_BakedAO.png` でColorを作り、`--maps` で `_Normal`（BakedNormalと縫い目凹凸のみRNM合成、補助シワ法線は二重適用しない）、`_ShadowColor`、`_AO`、`_MatCapMask`（または `_Foil`）、必要時 `--knit` / `--pbr`（`_Roughness`, `_Metallic`） / `outline_mask` を出す。
    - 1024pxで試し、最終は2048〜4096px（モバイルはVRAM上限に合わせ調整）。
 4. **見た目確認**: `render_views.py --focus Top --out checks/04/materials --texture build/textures/Outfit_Color.png` で粘土色と同構図比較し、縫い線の切れ、影の縞、柄の歪み、着脱後の影残り、VRAM概算（`inspect_avatar.py --mode outfit`）を確認する。lilToonやUnityシェーダーの最終質感は段階8まで「未確認」として扱う。
-- **Pass条件**: 全マップ生成完了、セル調／テクスチャ比較に破綻なし、VRAM予算内。
+- **Pass条件**: 全マップ生成完了、セル調／テクスチャ比較に破綻なし、VRAM予算内。柄物は[試し描き](references/uv-workflow.md#衣装の試し描きbake前目視)と同じ構図で最終柄の縦横比と線幅を照合し、UV充填率だけで合否を決めない。
 
 ---
 
