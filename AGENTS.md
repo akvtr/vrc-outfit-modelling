@@ -17,7 +17,7 @@ VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と
 - `SKILL.md`、`avatars/`、READMEは日本語。UI名は英語表記(Shape Keys、Weight Paintなど)。
 - コードとコメントは英語。コメントには理由を書く。
 - `SKILL.md`には手順と理由だけを書く。アバター固有の値は`avatars/`、引数の説明は各スクリプトの先頭に置く。
-- `vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`にある内容は繰り返さない。
+- 同梱した`references/vrchat-avatar-blender-guide.md`、`references/limits.md`、`references/blender-mcp-workflow-safety.md`にある内容は`SKILL.md`で繰り返さない。
 - スクリプトの追加、削除、改名をしたら、`SKILL.md`の「同梱スクリプト」も直す。
 - 対応アバターを増やしたら、READMEの表に足す。
 
@@ -26,6 +26,7 @@ VRChat衣装制作のClaude Code Skillを開発するリポジトリ。概要と
 
 | スクリプト | 合格の目安 |
 |---|---|
+| `inspect_avatar.py` | シーンを変更せず、`== アバター検査` で面数・ランク・要確認項目が出力される |
 | `render_views.py` | 4方向の画像が撮れ、破綻がない |
 | `check_mesh.py` | `TOPOLOGY`、`DENSITY`、`POLYGONS`、`UV`がok。アトラスごとに`uv_overlap_pixels`、`uv_flipped`、`uv_out_of_bounds`が0。共有時は`ATLAS`もok。意図的な再利用面は面数と見え方を照合する。`self_intersections`、`inconsistent_normals`は0 |
 | `sculpt_folds.py` | 実行後も`check_mesh.py`の`self_intersections`が0 |

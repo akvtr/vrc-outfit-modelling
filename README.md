@@ -34,7 +34,7 @@ VRChatアバター用の衣装をBlenderで作り、Unityで着用確認する�
 - Blender 5.3.1
 - Unity 2022.3.22f1、VRChat SDK Avatars 3.10.5
 - Modular Avatar 1.18.7、lilToon 2.3.4
-- [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`(Skillから参照します)
+- [YabusameR/vrchat-skills](https://github.com/YabusameR/vrchat-skills)の`vrchat-avatar-blender-guide`と`blender-mcp-workflow-safety`（ガイドと検査ツールを同梱。[ライセンス表記](skills/vrchat-outfit-modelling/THIRD_PARTY_NOTICES.md)を参照）
 - [uv](https://docs.astral.sh/uv/)(テクスチャを描くスクリプトが、必要なPythonライブラリを自動で用意します)
 - 新規デザインと原画の画像生成にはCodexを優先し、代替にAntigravityの `agy` を使えます。[生成例と画像を用意できない場合の進め方](skills/vrchat-outfit-modelling/references/image-generation.md)を参照してください。
 - 対象アバターのデータ(このリポジトリには含みません)
@@ -68,6 +68,7 @@ blender -b shirt.blend --factory-startup --python-exit-code 1 --python skills\vr
 ```
 skills/vrchat-outfit-modelling/
 ├── SKILL.md      # 制作手順
+├── THIRD_PARTY_NOTICES.md  # 同梱資料のライセンス
 ├── references/   # 面の割り方、UV、画像生成、揺れもの、UnityとVRChatでの着用確認
 ├── avatars/      # アバターごとの実測値とひな形
 └── scripts/      # 計測、シワ、テクスチャ、ウェイト転送、確認、書き出し

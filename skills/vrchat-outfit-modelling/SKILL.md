@@ -1,6 +1,6 @@
 ---
 name: vrchat-outfit-modelling
-description: 既存のVRChatアバターに着せる衣装の設計、Blenderでの制作・修正、Unityでの着用確認に使う。依頼に必要な工程を選ぶ。服のデザイン、型紙、シルエット、シワ造形、リトポロジー、UV、質感、ウェイト、体型用Shape Keys、貫通修正、FBX書き出し、Modular Avatarでの着せ付けが対象。「PlumにTシャツを作って」「しゃがむとスカートを脚が突き抜ける」など。アバター本体はvrchat-avatar-blender-guide、指輪や帽子などの小物はvrchat-accessory-modelingを使う。
+description: 既存のVRChatアバターに着せる衣装の設計、Blenderでの制作・修正、Unityでの着用確認に使う。依頼に必要な工程を選ぶ。服のデザイン、型紙、シルエット、シワ造形、リトポロジー、UV、質感、ウェイト、体型用Shape Keys、貫通修正、FBX書き出し、Modular Avatarでの着せ付けが対象。「PlumにTシャツを作って」「しゃがむとスカートを脚が突き抜ける」など。アバター本体は同梱のアバター制作ガイド、指輪や帽子などの小物はvrchat-accessory-modelingを使う。
 ---
 
 # VRChat衣装制作
@@ -29,7 +29,7 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 
 ## データの保全と作業記録
 
-1. 元のFBX・`.blend`のハッシュを読み込み前に記録する。複製で作業し、初回保存後と完了時に原本のハッシュを照合する。Unityで作業する工程に入るときは、既存のUnityプロジェクトを複製する。バックアップと変更範囲は `blender-mcp-workflow-safety` に従う。
+1. 元のFBX・`.blend`のハッシュを読み込み前に記録する。複製で作業し、初回保存後と完了時に原本のハッシュを照合する。Unityで作業する工程に入るときは、既存のUnityプロジェクトを複製する。バックアップと変更範囲は [Blender安全作業ガイド](references/blender-mcp-workflow-safety.md) に従う。
 2. `work/` の衣装別フォルダで `01_base.blend`、`02_blockout.blend`、`03A_high.blend`、`03B_game.blend` のように段階を分ける。見本、検査用の複製、書き出す衣装を識別できる名前にする。撮影画像とログは試行ごとに分ける。比較画像には各コマの入力版・対象パーツ・姿勢・体型・表示条件を記し、検査ログと対応付ける。
 3. 購入データやそれが写った画像を外部の画像生成サービスへ送らない。送る画像は自作の衣装だけ。確認画像では素体を単色にし、露出する部分に仮の服を着せる。配布物から素体、仮の服、検査用オブジェクト、元ファイルのパスを除く。
 4. 作業記録には採用画像、変更しない特徴、寸法の根拠、表示を切り替える単位、対応体型・姿勢、対象環境と予算、承認時のファイル・画像、残件を残す。実測・資料の指定・制作上の仮定を区別する。
@@ -47,7 +47,7 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 
 - `avatars/<avatar>.md` の測定元・規約・上限を確認する。対象が異なるときは `measure_avatar.py` で再測定する。未登録なら [ひな形](avatars/_template.md)を写し、実測か出典のある値だけを書き、不明点は「未確認」とする。
 - 複製で向き、単位、Rest Pose、Armature、左右のボーン名、体型と素体非表示のShape Keysを確認する。同梱の姿勢検査は正面が−YのTポーズを想定する。異なる場合は複製で軸や姿勢を合わせるか検査を調整し、元の骨格を変えない。
-- 対象がPCのみかQuest / Androidなども含むかを記録する。`vrchat-avatar-blender-guide` の `references/limits.md` と `inspect_avatar.py` を使い、対象環境ごとに着用後のアバター全体から衣装に割り当てられる予算を決める。モバイル対応では造形前にMaterialと揺れものの構成まで決め、[Unityでの確認](references/unity-verification.md)に引き継ぐ。付属衣装は面の使い方、輪郭、影色、線幅の比較対象にする。
+- 対象がPCのみかQuest / Androidなども含むかを記録する。[アバター制作ガイド](references/vrchat-avatar-blender-guide.md)の[上限表](references/limits.md) と `inspect_avatar.py` を使い、対象環境ごとに着用後のアバター全体から衣装に割り当てられる予算を決める。モバイル対応では造形前にMaterialと揺れものの構成まで決め、[Unityでの確認](references/unity-verification.md)に引き継ぐ。付属衣装は面の使い方、輪郭、影色、線幅の比較対象にする。
 - 肩先、胸囲、腰、手首などの基準点を取り、部位ごとに丈・幅・ゆとりの目標と許容差を決める。デザイン画のピクセルをそのまま実寸に換算しない。
 
 ## 2　シルエットを承認する
@@ -208,6 +208,7 @@ description: 既存のVRChatアバターに着せる衣装の設計、Blenderで
 | ファイル | 使う目的 |
 |---|---|
 | `scripts/measure_avatar.py` | 軸、単位、ボーン、メッシュ、Shape Keysの実測 |
+| `scripts/inspect_avatar.py` | 着用後のアバター全体の面数・ランク・ウェイト・リンク切れを検査 |
 | `scripts/render_views.py` | 固定構図での4方向の粘土色・セル調・ワイヤー撮影 |
 | `scripts/check_mesh.py` | トポロジー、密度、三角形数、自己交差、UV(範囲・重なり・反転・テクセル密度・余白・共有アトラス)検査 |
 | `scripts/diagnose_topology.py` | 境界・山谷・面の偏りの可視化、静止時に対する辺長と面積の変化、連結部分別の面数、部位間の共有辺・頂点の集計 |
