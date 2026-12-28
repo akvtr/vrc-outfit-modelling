@@ -18,7 +18,9 @@ when --body or --height is provided so tall or chibi models are evaluated fairly
 --check-weights validates deform-only 4-bone limits, Preserve Volume (LBS parity), normalization,
 dust weights, non-deform remnants, L/R mirror symmetry, and opposite-side bone bleed.
 --strict-symmetry promotes opposite-side bleed and L/R asymmetry to Hard Fail (for symmetric garments).
---strict exits with code 2 if any Hard Fail (topology, UV, over-budget, or hard weight defect) occurs.
+--strict exits with code 2 if any Hard Fail (topology, UV, over-budget, or hard weight defect) occurs,
+or if a requested check is UNMEASURED (e.g. --check-weights on a mesh without an Armature).
+The last line is RESULT check_mesh PASS|FAIL|UNMEASURED.
 """
 import argparse
 import math
@@ -36,6 +38,9 @@ from mathutils.kdtree import KDTree
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (  # noqa: E402
+    FAIL,
+    PASS,
+    UNMEASURED,
     configure_utf8_stdout,
     ensure_object_mode,
     find_armature,
@@ -705,7 +710,11 @@ def verdicts(report, face_count, budget, kind, height_scale, prefix="", strict_s
         scale_note = f", height_scale={height_scale:.2f}" if abs(height_scale - 1.0) > 0.05 else ""
         print(f"{tag}DENSITY", density, f"triangles per cm2 ({kind}: median {median}, upper {upper}{scale_note}):", word)
 
-    if "weight_unassigned" in report:
+    if report.get("weights") == "no_armature":
+        entry = f"{UNMEASURED} weights (no Armature)"
+        print(f"{tag}WEIGHTS {entry}")
+        hard_fails.append(entry)
+    elif "weight_unassigned" in report:
         w_hard, w_soft = [], []
         if report["weight_unassigned"]:
             w_hard.append(f"unassigned={report['weight_unassigned']}")
@@ -809,7 +818,7 @@ def main():
     parser.add_argument("--strict-symmetry", action="store_true",
                         help="Promote opposite-side bleed and L/R asymmetry to Hard Fail (for symmetric garments)")
     parser.add_argument("--json-out", help="Optional structured JSON output path")
-    parser.add_argument("--strict", action="store_true", help="Exit with code 2 on any Hard Fail")
+    parser.add_argument("--strict", action="store_true", help="Exit with code 2 on any Hard Fail or UNMEASURED check")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
     names = parse_list_arg(options.garments or options.garment)
@@ -965,6 +974,10 @@ def main():
         print("CROSSINGS_BETWEEN_GARMENTS", crossings if crossings else "none")
         json_payload["crossings_between_garments"] = crossings
 
+    status = (PASS if not hard_failures
+              else UNMEASURED if all(UNMEASURED in entry for entry in hard_failures) else FAIL)
+    print("RESULT check_mesh", status)
+    json_payload["status"] = status
     json_payload["hard_failures"] = hard_failures
     if options.json_out:
         write_json(options.json_out, json_payload)

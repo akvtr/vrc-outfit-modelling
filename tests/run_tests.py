@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1074,6 +1075,89 @@ def main():
         assert "POSE Breasts_big_breast_bounce" in out_vp and "POSE Breasts_big_arms_cross" in out_vp
         print("PASS VRC Robust Weight Transfer, rigid/lining/proxy/mirror, Plum infix bleed, Preserve Volume, "
               "weight heatmaps & VRC/FBT poses")
+
+        # 15. Checks that cannot measure anything must not pass --strict
+        poses_script = SCRIPTS_DIR / "check_poses.py"
+        # The tubes sit clear of the body and below the arms, so each case isolates a single status.
+        status_py = tmp_path / "make_status_cases.py"
+        status_py.write_text(
+            "import bpy, sys\n"
+            "out = sys.argv[sys.argv.index('--') + 1]\n"
+            "arm, body = bpy.data.objects['Armature'], bpy.data.objects['Body_base']\n"
+            "def tube(name, radius, z0, z1, bone=None):\n"
+            "    bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=radius, depth=z1 - z0, end_fill_type='NOTHING',\n"
+            "                                        location=(0, 0, (z0 + z1) / 2))\n"
+            "    obj = bpy.context.object\n"
+            "    obj.name = name\n"
+            "    if bone:\n"
+            "        obj.vertex_groups.new(name=bone).add(range(len(obj.data.vertices)), 1.0, 'REPLACE')\n"
+            "        obj.modifiers.new('Armature', 'ARMATURE').object = arm\n"
+            "    return obj\n"
+            "tube('Clear', 0.13, 0.80, 0.90, 'Chest')\n"
+            "tube('FarAway', 0.6, 0.80, 0.90, 'Chest')\n"
+            "tube('Unbound', 0.13, 0.80, 0.90)\n"
+            "tube('Slipping', 0.13, 0.80, 0.90, 'UpperLeg.L')\n"
+            "slab = tube('Crossing', 0.13, 0.80, 0.90, 'Chest')\n"
+            "# One long triangle pierces the body between its vertices, which poke counting cannot see.\n"
+            "import bmesh\n"
+            "bm = bmesh.new()\n"
+            "bm.from_mesh(slab.data)\n"
+            "z = 0.004\n"
+            "corners = [bm.verts.new(c) for c in ((-0.2, 0.09, z), (0.2, 0.09, z), (0.2, 0.09, z + 0.002))]\n"
+            "bm.faces.new(corners)\n"
+            "bm.to_mesh(slab.data)\n"
+            "slab.vertex_groups['Chest'].add(range(len(slab.data.vertices)), 1.0, 'REPLACE')\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=out)\n"
+            "for bone in arm.data.bones:\n"
+            "    if 'Breast' in bone.name or 'UpperLeg' in bone.name:\n"
+            "        bone.name = 'Renamed' + str(len(bone.name)) + bone.name[-6:].replace('_', '')\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=out.replace('.blend', '_renamed.blend'))\n",
+            encoding="utf-8",
+        )
+        status_blend = tmp_path / "status.blend"
+        renamed_blend = tmp_path / "status_renamed.blend"
+        run_cmd(blender_cmd(blender, w_blend, status_py, [status_blend]), label="make_status_cases")
+
+        def pose_status(case):
+            number, (blend, garment, pose, exemption, _, _) = case
+            report = tmp_path / f"status_{number}.json"
+            proc = subprocess.run(
+                blender_cmd(blender, blend, poses_script,
+                            ["--body", "Body_base", "--garment", garment, "--poses", pose, "--no-render", "--strict",
+                             "--report", report, "--out", tmp_path / "status",
+                             *(["--not-applicable", exemption] if exemption else [])]),
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            assert report.exists(), proc.stdout + proc.stderr
+            data = json.loads(report.read_text(encoding="utf-8"))
+            assert f"RESULT check_poses {data['status']}" in proc.stdout, proc.stdout
+            return data["status"], proc.returncode, data["statuses"]
+
+        status_cases = [
+            # (blend, garment, pose, exemption, expected status, expected exit code)
+            (status_blend, "Clear", "rest", None, "PASS", 0),
+            (status_blend, "Slipping", "wide_stance", None, "FAIL", 2),
+            (status_blend, "Crossing", "rest", None, "WARN", 0),
+            (status_blend, "FarAway", "rest", None, "UNMEASURED", 2),
+            (status_blend, "FarAway", "rest", "FarAway=not worn", "PASS", 0),
+            # An exemption must not hide a real failure.
+            (status_blend, "Slipping", "wide_stance", "Slipping=ignored", "FAIL", 2),
+            (renamed_blend, "Clear", "wide_stance", None, "UNMEASURED", 2),
+            (renamed_blend, "Clear", "breast_bounce", None, "UNMEASURED", 2),
+            # The pose also lowers the arms onto the tube: N/A must leave that WARN visible.
+            (renamed_blend, "Clear", "breast_bounce", "breast_bounce=no breast bones", "WARN", 0),
+        ]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(pose_status, enumerate(status_cases)))
+        wrong = [(case[1:], got) for case, got in zip(status_cases, results) if case[4:] != got[:2]]
+        assert not wrong, wrong
+        out, _ = run_cmd(
+            blender_cmd(blender, status_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "Unbound", "--kind", "prop", "--check-weights", "--strict"]),
+            expect_code=2, label="check_mesh_weights_without_armature",
+        )
+        assert "WEIGHTS UNMEASURED" in out and "RESULT check_mesh UNMEASURED" in out, out
+        print("PASS strict statuses (PASS, WARN, FAIL, UNMEASURED, N/A)")
 
         # 14. Pose directions (log keywords alone cannot catch a leg that moves the wrong way)
         pose_py = tmp_path / "verify_pose_directions.py"

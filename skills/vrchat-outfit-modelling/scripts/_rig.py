@@ -165,6 +165,9 @@ PAIRED_ALIASES = {
              "mixamorig:{2}ToeBase", "toe.{1}", "toes.{1}"),
 }
 
+# Unity Humanoid does not require these, so a rig without them is valid and a pose can skip them.
+OPTIONAL_BONES = {"Shoulder", "Chest", "Neck", "Toes", "Breast"}
+
 FRONT_TO_YAW_DEG = {
     "-Y": 0.0,
     "+Y": 180.0,
@@ -361,6 +364,7 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
     """Apply a named pose dictionary with A-pose compensation and rig-profile bone resolution.
 
     Returns a list of canonical bone entries that could not be found on the armature.
+    split_missing_bones() separates the ones that invalidate the pose from the optional ones.
     """
     ensure_pose_mode_eval(armature)
     reset_pose(armature)
@@ -380,7 +384,10 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
 
         if canonical == "Breast":
             _, degrees = spec[:2]
-            for bname, side in find_breast_roots(armature):
+            breast_roots = find_breast_roots(armature)
+            if not breast_roots:
+                missing.append(canonical)
+            for bname, side in breast_roots:
                 sign = 1 if side == "L" else -1
                 deg = degrees if axis_name == "X" else degrees * sign
                 rotate_bone_world(armature, bname, axis_vec, deg)
@@ -425,6 +432,21 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
             missing.append(canonical)
 
     return missing
+
+
+def split_missing_bones(pose, missing):
+    """Return (required, optional) missing bones for a pose.
+
+    Optional bones become required when they are the only thing the pose tests besides the arms,
+    which are lowered in most poses just to clear the torso.
+    """
+    names = sorted(set(missing))
+    tested = {re.split(r"#|_roll$", raw)[0] for raw in pose} - {"UpperArm"}
+    absent = {name.split(".", 1)[0] for name in names}
+    if tested and tested <= absent:
+        return names, []
+    required = [name for name in names if name.split(".", 1)[0] not in OPTIONAL_BONES]
+    return required, [name for name in names if name not in required]
 
 
 def detect_constraint_cycles(armature):

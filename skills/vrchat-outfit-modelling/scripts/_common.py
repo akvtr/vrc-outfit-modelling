@@ -19,6 +19,15 @@ sys.dont_write_bytecode = True
 STRETCHED_RATIO = 4.0
 BAND_TAPER = 1.6
 
+# Shared verdicts. UNMEASURED means a required check could not run, so it must never read as a pass.
+PASS, WARN, NOT_APPLICABLE, UNMEASURED, FAIL = "PASS", "WARN", "N/A", "UNMEASURED", "FAIL"
+BLOCKING_STATUSES = (FAIL, UNMEASURED)
+
+
+def overall_status(statuses):
+    """Worst status wins; N/A never hides or creates a problem."""
+    return next((s for s in (FAIL, UNMEASURED, WARN) if s in statuses), PASS)
+
 
 def ensure_object_mode():
     """Return Blender to OBJECT mode before running selection/bake/export ops."""

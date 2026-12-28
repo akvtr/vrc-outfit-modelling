@@ -85,7 +85,9 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 ## 6　姿勢と体型を変えて検査する
 
-1. `check_poses.py` で対応する姿勢、複合・中間Shape Keys、層間を検査する。フレアや垂れる布は適切な `--cover-range`、`--outer-mode all`、`--separate-faces` で測る。画像と `COVERED`、`poke`、`near_opening`、`INTERSECTION` の位置を照合し、`UNMEASURED` は未測定とする。
+1. `check_poses.py` で対応する姿勢、複合・中間Shape Keys、層間を検査する。フレアや垂れる布は適切な `--cover-range`、`--outer-mode all`、`--separate-faces` で測る。画像と `COVERED`、`poke`、`near_opening`、`INTERSECTION` の位置を照合する。
+   - 終了行 `RESULT check_poses` と `STATUS` で判定する。`FAIL` は修正する。`UNMEASURED` は測れていないので合格にせず、`--cover-range`・`--outer-mode`・`rig.json` のボーン対応を直して測り直す。`WARN`（面交差・開口部付近の貫通）は終了コード0でも、位置を画像で見て採否を記録する。
+   - ボーンや部位がない正当な理由があるときだけ `--not-applicable 名前=理由` で `N/A` にする。
 2. [バグの切り分け](references/rig-animator-constraints.md)で形・面の流れ・ウェイト・支点・体型キーを一つずつ調べる。変形後の自己交差は姿勢を固定した検査用複製で測る。素体非表示キーは必要な箇所だけ使い、開口や着脱時も確認する。
 
 **完了条件**　対応する条件で見える貫通、関節のつぶれ、層の逆転、硬い部品の歪みを解消した。未解消の条件は画像とログを添えて対応範囲を明示合意した。
