@@ -1091,6 +1091,24 @@ def main():
         assert not (tmp_path / "misspelled.blend").exists()
         print("PASS skin_garment.py rejects unknown mask groups")
 
+        # 17. check_mesh.py reads the stored mesh, so an unapplied modifier must not pass
+        modifier_py = tmp_path / "add_modifier.py"
+        modifier_py.write_text(
+            "import bpy, sys\n"
+            "bpy.data.objects['StaticBox'].modifiers.new('Mirror', 'MIRROR')\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--') + 1])\n",
+            encoding="utf-8",
+        )
+        modifier_blend = tmp_path / "modifier.blend"
+        run_cmd(blender_cmd(blender, t_blend, modifier_py, [modifier_blend]), label="add_modifier")
+        out, _ = run_cmd(
+            blender_cmd(blender, modifier_blend, SCRIPTS_DIR / "check_mesh.py",
+                        ["--garment", "StaticBox", "--kind", "hard_surface", "--strict"]),
+            expect_code=2, label="check_mesh_unapplied_modifier",
+        )
+        assert "unapplied_modifiers=['Mirror (MIRROR)']" in out, out
+        print("PASS check_mesh.py rejects unapplied modifiers")
+
         # 15. Checks that cannot measure anything must not pass --strict
         poses_script = SCRIPTS_DIR / "check_poses.py"
         # The tubes sit clear of the body and below the arms, so each case isolates a single status.
