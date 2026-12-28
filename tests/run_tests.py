@@ -1109,6 +1109,33 @@ def main():
         assert "unapplied_modifiers=['Mirror (MIRROR)']" in out, out
         print("PASS check_mesh.py rejects unapplied modifiers")
 
+        # 17b. Shear must be reported even though islands neither overlap nor flip
+        stretch_py = tmp_path / "stretch_uv.py"
+        stretch_py.write_text(
+            "import bpy, sys\n"
+            "for name, shear in (('EvenSheet', 0.0), ('ShearedSheet', 2.0)):\n"
+            "    bpy.ops.mesh.primitive_plane_add(size=0.4)\n"
+            "    sheet = bpy.context.object\n"
+            "    sheet.name = name\n"
+            "    part = sheet.data.attributes.new('uv_part', 'INT', 'FACE')\n"
+            "    part.data[0].value = 7\n"
+            "    for loop, uv in zip(sheet.data.loops, sheet.data.uv_layers.active.data):\n"
+            "        point = sheet.data.vertices[loop.vertex_index].co\n"
+            "        uv.uv = (0.5 + (point.x + shear * point.y) * 0.6, 0.5 + point.y * 0.6)\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--') + 1])\n",
+            encoding="utf-8",
+        )
+        stretch_blend = tmp_path / "stretch.blend"
+        run_cmd(blender_cmd(blender, t_blend, stretch_py, [stretch_blend]), label="stretch_uv")
+        for name, expected in (("EvenSheet", "{}"), ("ShearedSheet", "{'ShearedSheet/7': 1.0}")):
+            out, _ = run_cmd(
+                blender_cmd(blender, stretch_blend, SCRIPTS_DIR / "check_mesh.py",
+                            ["--garment", name, "--kind", "trim"]),
+                label=f"check_mesh_{name}",
+            )
+            assert f"CHECK uv_stretched_parts {expected}" in out, out
+        print("PASS check_mesh.py reports stretched UV parts")
+
         # 18. Local paths outside the home directory must not leak through image textures
         leak_path = r"Q:\ClientName\secret.png" if os.name == "nt" else "/Volumes/ClientName/secret.png"
         leak_py = tmp_path / "add_leaking_image.py"

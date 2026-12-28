@@ -62,6 +62,9 @@ UV_BOUNDS_EPS = 1e-5
 MIN_UV_MARGIN_UV = 0.002
 TARGET_UV_MARGIN_UV = 0.004
 LOW_PACK_EFFICIENCY = 0.70
+# A drawn circle turns into an ellipse longer than this ratio; part of the area may, at closing edges.
+UV_STRETCH_RATIO = 2.0
+UV_STRETCH_AREA_SHARE = 0.10
 REFERENCE_HEIGHT_M = 1.30
 # Triangles per cm2 of the largest connected part at 1.30 m reference height: (median, upper quartile).
 # None skips cloth surface-area density checks (rigid props/accessories/hard-surface).
@@ -503,6 +506,27 @@ def filter_uv_faces(mesh, layer, slots, reuse_layer, reuse_counts):
         bmesh.ops.delete(mesh, geom=excluded, context="FACES_ONLY")
 
 
+def uv_stretch_ratio(points, uv):
+    """Longest over shortest axis of the ellipse a UV circle becomes on this triangle."""
+    first, second = points[1] - points[0], points[2] - points[0]
+    x_axis = first.normalized()
+    y_axis = first.cross(second).cross(first).normalized()
+    surface = np.array([[first.dot(x_axis), second.dot(x_axis)], [0.0, second.dot(y_axis)]])
+    flat = np.stack([uv[1] - uv[0], uv[2] - uv[0]], axis=1)
+    if abs(np.linalg.det(flat)) < 1e-12:
+        return float("inf")
+    longest, shortest = np.linalg.svd(surface @ np.linalg.inv(flat), compute_uv=False)
+    return float(longest / shortest)
+
+
+def stretched_uv_parts(stretch):
+    """Parts, worst first, whose stretched area share is too large to paint on comfortably."""
+    shares = {part: sum(area for ratio, area in rows if ratio > UV_STRETCH_RATIO) / sum(area for _, area in rows)
+              for part, rows in stretch.items()}
+    return {part: round(share, 3) for part, share in sorted(shares.items(), key=lambda entry: -entry[1])
+            if share > UV_STRETCH_AREA_SHARE}
+
+
 def inspect_uv(inputs, tex_size, uv_image=None, allow_uv_reuse=False):
     layer_names = []
     for item, _ in inputs:
@@ -516,6 +540,7 @@ def inspect_uv(inputs, tex_size, uv_image=None, allow_uv_reuse=False):
     owner_part = np.full((UV_GRID, UV_GRID), -1, dtype=np.int16)
     owner_island = np.full((UV_GRID, UV_GRID), -1, dtype=np.int32)
     ratios = []
+    stretch = {}
     flipped = 0
     out_of_bounds = 0
     cross_island_overlap = False
@@ -536,6 +561,7 @@ def inspect_uv(inputs, tex_size, uv_image=None, allow_uv_reuse=False):
             mesh.free()
             return {"uv": "missing", "uv_layers": layer_names}
         reuse_layer = mesh.faces.layers.int.get("uv_reuse") if reuse_attr is not None else None
+        part_layer = mesh.faces.layers.int.get("uv_part")
         filter_uv_faces(mesh, layer, slots, reuse_layer, reuse_counts)
         bmesh.ops.triangulate(mesh, faces=mesh.faces[:])
         island_of_face, segments, island_offset = uv_islands_and_boundaries(mesh, layer, island_offset)
@@ -552,6 +578,9 @@ def inspect_uv(inputs, tex_size, uv_image=None, allow_uv_reuse=False):
             flipped += int(area < 0.0)
             if face.calc_area() > SLIVER_AREA:
                 ratios.append(abs(area) / face.calc_area())
+                part = f"{item.name}/{face[part_layer] if part_layer is not None else 'all'}"
+                stretch.setdefault(part, []).append(
+                    (uv_stretch_ratio([v.co for v in face.verts], uv), face.calc_area()))
             if abs(area) < 1e-12 or fmax[0] < 0.0 or fmin[0] > 1.0 or fmax[1] < 0.0 or fmin[1] > 1.0:
                 continue
             low = np.clip(np.floor(fmin * UV_GRID - 0.5).astype(int), 0, UV_GRID - 1)
@@ -615,6 +644,7 @@ def inspect_uv(inputs, tex_size, uv_image=None, allow_uv_reuse=False):
         "uv_used": round(float((cover > 0).mean()), 3),
         "uv_scale_5_95": scale_5_95,
         "uv_texel_density_px_m": texel_density,
+        "uv_stretched_parts": stretched_uv_parts(stretch),
         "uv_min_margin_px": min_margin_px,
         "uv_border_margin_px": border_margin_px,
     }
@@ -660,6 +690,8 @@ def uv_verdict(label, stats, tex_size, check_efficiency=False):
         notes.append(f"tight border margin ({stats['uv_border_margin_px']} px)")
     if len(stats.get("uv_layers", [])) > 1:
         notes.append(f"multiple UV layers ({stats['uv_layers']})")
+    if stats["uv_stretched_parts"]:
+        notes.append(f"stretched UV parts (area share over {UV_STRETCH_RATIO:g}x) {stats['uv_stretched_parts']}")
     if check_efficiency and stats["uv_used"] < LOW_PACK_EFFICIENCY:
         notes.append(f"low pack efficiency ({stats['uv_used']:.0%}; aim >= {LOW_PACK_EFFICIENCY:.0%})")
     margin_text = f", min margin {stats['uv_min_margin_px']} px" if stats["uv_min_margin_px"] is not None else ""

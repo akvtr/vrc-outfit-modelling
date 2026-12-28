@@ -31,7 +31,7 @@
 | `measure_avatar.py` | シーンを変更せず `HEIGHT_M` / `RIG_DETECT` / `MESH` を出力。`--rig-profile-out` で `rig.json` を生成 |
 | `inspect_avatar.py` | シーンを変更せず `== アバター検査` で面数・推定VRAM・ランク・非多様体・循環参照を出力（`--mode` 切替可） |
 | `simulate_cloth.py` | 1m複製でシミュレーション保存し、仮ポーズ撮影（`elbows_bent` X軸含む）が破綻しない |
-| `check_mesh.py` | 単体・複数パーツで `TOPOLOGY`・`DENSITY`・`POLYGONS`・`UV`（共有時は `ATLAS`）・`--check-weights`（LBS/`Preserve Volume`・中置 `_L_` 含む対称性・`--strict-symmetry`）を判定。`--strict` がHard Failと `UNMEASURED`（Armatureなしの `--check-weights`）で終了コード2を返す |
+| `check_mesh.py` | 単体・複数パーツで `TOPOLOGY`・`DENSITY`・`POLYGONS`・`UV`（共有時は `ATLAS`、局所歪みは `uv_stretched_parts`）・`--check-weights`（LBS/`Preserve Volume`・中置 `_L_` 含む対称性・`--strict-symmetry`）を判定。`--strict` がHard Failと `UNMEASURED`（Armatureなしの `--check-weights`）で終了コード2を返す |
 | `compare_shape.py` | 双方向の `p95_mm` / `max_mm` を出力し、上限超過時にエラー終了する |
 | `diagnose_topology.py` | `POSE.json` と6方向画像を出力。`--folds`・`--compare-rest`・`--highlight-defects`・`--weights`・`--weight-bone` が機能する |
 | `render_views.py` | 4方向、ワイヤー、セル調、`--face-orientation`、`--closeup-bone` が破綻なく撮れる |
