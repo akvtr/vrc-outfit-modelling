@@ -20,6 +20,7 @@ dust weights, non-deform remnants, L/R mirror symmetry, and opposite-side bone b
 --strict-symmetry promotes opposite-side bleed and L/R asymmetry to Hard Fail (for symmetric garments).
 --strict exits with code 2 if any Hard Fail (topology, UV, over-budget, or hard weight defect) occurs,
 or if a requested check is UNMEASURED (e.g. --check-weights on a mesh without an Armature).
+It reads the stored mesh, so an unapplied non-Armature modifier is also a Hard Fail.
 The last line is RESULT check_mesh PASS|FAIL|UNMEASURED.
 """
 import argparse
@@ -674,6 +675,8 @@ def verdicts(report, face_count, budget, kind, height_scale, prefix="", strict_s
     tag = f"{prefix} " if prefix else ""
     hard_fails = []
     soft_notes = []
+    if report["unapplied_modifiers"]:
+        hard_fails.append(f"unapplied_modifiers={report['unapplied_modifiers']} (not included in this check)")
     if report["faces_over_four_sides"]:
         hard_fails.append("faces with more than four sides")
     if report["turned_over_faces"] > MAX_TURNED_SHARE * max(face_count, 1):
@@ -768,6 +771,7 @@ def inspect_single_mesh(name, body=None, check_weights=False):
     report = {
         "triangles": sum(len(f.verts) - 2 for f in mesh.faces),
         "materials": len(item.material_slots),
+        "unapplied_modifiers": [f"{m.name} ({m.type})" for m in item.modifiers if m.type != "ARMATURE"],
         "duplicate_vertices": len(bmesh.ops.find_doubles(mesh, verts=mesh.verts[:], dist=DUPLICATE_DISTANCE)["targetmap"]),
         "loose_vertices": sum(not v.link_faces for v in mesh.verts),
         "wire_edges": sum(len(e.link_faces) == 0 for e in mesh.edges),

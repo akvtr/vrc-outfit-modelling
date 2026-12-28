@@ -28,7 +28,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 | 区分 | 判定 |
 |---|---|
-| Hard Fail | 非多様体（3面以上共有辺・非多様体頂点・ワイヤー辺）、重複頂点・孤立頂点・重複面、5角以上の面、法線不整合・裏返り、同一パーツ内の自己交差、UV欠損・範囲外・意図外の重複や反転・極端な狭マージン（2048pxで4px未満）、未割当ウェイト・Deform影響5本以上・合計≠1.0・Armature `Preserve Volume` 有効、書き出し時の非ゼロShape Key残留・未適用の非Armature Modifier、Constraint循環参照、予算超過、FBX再import不一致、原本ハッシュ不一致・ローカルパス混入 |
+| Hard Fail | 非多様体（3面以上共有辺・非多様体頂点・ワイヤー辺）、重複頂点・孤立頂点・重複面、5角以上の面、法線不整合・裏返り、同一パーツ内の自己交差、UV欠損・範囲外・意図外の重複や反転・極端な狭マージン（2048pxで4px未満）、未割当ウェイト・Deform影響5本以上・合計≠1.0・Armature `Preserve Volume` 有効、未適用の非Armature Modifier（検査・ベイク・書き出しの形が食い違う）、書き出し時の非ゼロShape Key残留、Constraint循環参照、予算超過、FBX再import不一致、原本ハッシュ不一致・ローカルパス混入 |
 | Soft Warn | 密度目安超過、`uv_used < 70%`、`uv_reuse` 属性で明示した意図的UV再利用、均一グリッド警告（`trim` / `accessory` / `hard_surface` / `prop` は免除）、意図的なCustom Split Normals、既存アバター由来のAnimator Write Defaults混在 |
 
 同じ症状に3回試して改善しないか他の部位が悪化したら、前段階のチェックポイントに戻って原因の仮説を切り替える。物理的な制約で解消できない姿勢が残るときは、画像とログを添えて対応範囲を相談する。

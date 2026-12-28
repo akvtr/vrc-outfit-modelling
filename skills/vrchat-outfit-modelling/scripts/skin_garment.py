@@ -1029,6 +1029,15 @@ def main():
     if options.check_symmetry:
         from check_mesh import analyze_weights  # noqa: E402
 
+    # An unknown name would otherwise act as an empty mask and silently skip the requested treatment.
+    for flag, group_names in (("--inpaint-mask", [options.inpaint_mask]), ("--lining-group", [options.lining_group]),
+                              ("--rigid-groups", rigid_group_names)):
+        for group_name in filter(None, group_names):
+            counts = {n: int(read_mask_group(bpy.data.objects[n], group_name).sum()) for n in garment_names}
+            if not any(counts.values()):
+                parser.error(f"{flag} {group_name!r} marks no vertex (weight >= 0.5) on {garment_names}")
+            print("MASK", flag, group_name, counts)
+
     for garment_name, key_prefix, dampen in zip(garment_names, prefixes, dampens):
         garment = bpy.data.objects[garment_name]
         check_unapplied_modifiers(garment, options.ignore_modifiers)
