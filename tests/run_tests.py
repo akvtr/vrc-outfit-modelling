@@ -1079,6 +1079,18 @@ def main():
         print("PASS VRC Robust Weight Transfer, rigid/lining/proxy/mirror, Plum infix bleed, Preserve Volume, "
               "weight heatmaps & VRC/FBT poses")
 
+        # 16. Misspelled mask groups must stop skinning instead of acting as empty masks
+        for flag in ("--inpaint-mask", "--lining-group", "--rigid-groups"):
+            out, err = run_cmd(
+                blender_cmd(blender, w_blend, SCRIPTS_DIR / "skin_garment.py",
+                            ["--body", "Body_base", "--garment", "FittedCoat", flag, "Misspelled",
+                             "--out", tmp_path / "misspelled.blend"]),
+                expect_code=2, label=f"skin_garment_unknown_group{flag}",
+            )
+            assert f"{flag} 'Misspelled' marks no vertex" in out + err, out + err
+        assert not (tmp_path / "misspelled.blend").exists()
+        print("PASS skin_garment.py rejects unknown mask groups")
+
         # 15. Checks that cannot measure anything must not pass --strict
         poses_script = SCRIPTS_DIR / "check_poses.py"
         # The tubes sit clear of the body and below the arms, so each case isolates a single status.
