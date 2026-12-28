@@ -16,6 +16,10 @@ BACKUP_ROOT="$CLAUDE_DIR/skill-backups"
 DESTINATION="$SKILLS_ROOT/$SKILL_NAME"
 
 mkdir -p "$SKILLS_ROOT" "$BACKUP_ROOT"
+# Staging below changes directory, so a relative CLAUDE_DIR would otherwise point inside the package source.
+SKILLS_ROOT="$(cd "$SKILLS_ROOT" && pwd)"
+BACKUP_ROOT="$(cd "$BACKUP_ROOT" && pwd)"
+DESTINATION="$SKILLS_ROOT/$SKILL_NAME"
 SOURCE_REAL="$(cd "$SOURCE" && pwd -P)"
 SKILLS_REAL="$(cd "$SKILLS_ROOT" && pwd -P)"
 if [[ "$SOURCE_REAL" == "$SKILLS_REAL/$SKILL_NAME" ]]; then
@@ -37,6 +41,11 @@ mkdir -p "$INCOMING"
     cp "$rel" "$INCOMING/$rel"
   done
 )
+
+if [[ ! -f "$INCOMING/SKILL.md" ]]; then
+  echo "ERROR: No SKILL.md in the staged package: $INCOMING" >&2
+  exit 1
+fi
 
 if [[ -e "$DESTINATION" ]]; then
   mv "$DESTINATION" "$PREVIOUS"
