@@ -283,7 +283,7 @@ def main():
     parser.add_argument("--poses", help="Comma-separated pose names (default: core poses + --pose-file)")
     parser.add_argument("--extended-poses", action="store_true",
                         help="Include VRC/FBT poses (arms_cross, arms_overhead, breast_bounce, forearm_twist, "
-                             "upperarm_roll, wide_stance, fbt_sit, back_bend, neck_turn, wrist_ankle, arms_asym, head_tilt)")
+                             "upperarm_roll, walk, wide_stance, fbt_sit, back_bend, neck_turn, wrist_ankle, arms_asym, head_tilt)")
     parser.add_argument("--pose-file", help="Extra named poses in JSON format")
     parser.add_argument("--against", action="append", default=[], help="Extra peer mesh(es) for intersection checks")
     parser.add_argument("--sync-key", nargs=3, action="append", default=[],

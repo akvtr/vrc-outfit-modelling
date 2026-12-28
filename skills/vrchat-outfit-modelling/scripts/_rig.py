@@ -42,6 +42,8 @@ EXTENDED_POSES = {
     # Twist/roll & abduction poses catch candy-wrapper sleeve collapse and crotch/skirt tearing.
     "forearm_twist": {"Shoulder": ("Y", 6), "UpperArm": ("Y", 55), "LowerArm": ("Z", 110)},
     "upperarm_roll": {"Shoulder": ("Z", -10), "UpperArm": ("Z", -60), "UpperArm_roll": ("Y", 55)},
+    # A full stride: long narrow hems stretch between the legs here while squat and sit still look fine.
+    "walk": {"UpperLeg": ("X", -35, 25), "LowerLeg": ("X", 15, 30), "Shoulder": ("Y", 6), "UpperArm": ("Y", 56)},
     # A leg points down, not sideways like an arm, so abduction needs the opposite Y sign.
     "wide_stance": {"UpperLeg": ("Y", -32), "UpperArm": ("Y", 50)},
     # VRChat-specific high-frequency VR & FBT poses.
