@@ -610,6 +610,9 @@ def check_outfitcheck_cs():
     for sym in required_symbols:
         if sym not in src:
             raise AssertionError(f"Missing expected feature {sym!r} in OutfitCheck.cs")
+    # Assets saved beside the source FBX would replace the user's tuned Prefab and Materials.
+    if "Path.ChangeExtension" in src:
+        raise AssertionError("OutfitCheck.cs must write generated assets through GeneratedPath")
     print("PASS OutfitCheck.cs static structure & feature audit")
 
 
