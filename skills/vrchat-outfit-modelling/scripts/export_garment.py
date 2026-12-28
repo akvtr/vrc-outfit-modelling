@@ -17,11 +17,12 @@ Do not open the source .blend directly: Blender writes the open file's full path
 account names) into the FBX. Objects are appended into a clean unsaved session.
 Automatically strips non-deform vertex groups (e.g. Cloth Pin groups) on the export copy instead of
 crashing, handles multi-user mesh data blocks safely, supports bone-parented rigid accessories, and
-fails if any Shape Key is non-zero, non-Armature modifier is unapplied, re-import differs, or the
-home directory path leaks into the FBX.
+fails if any Shape Key is non-zero, non-Armature modifier is unapplied, re-import differs, or any
+absolute local path (home directory, other drives, network shares) leaks into the FBX.
 """
 import argparse
 import os
+import re
 import sys
 
 import bmesh
@@ -37,6 +38,8 @@ from _rig import detect_constraint_cycles  # noqa: E402
 POSITION_TOLERANCE = 1e-4
 WEIGHT_TOLERANCE = 1e-5
 UV_TOLERANCE = 1e-5
+# Drive letters, UNC shares, and Unix roots that name a user or mounted disk. The letter guard skips "https:/".
+LOCAL_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|^\\\\[^\\]|^/(?:Users|home|root|Volumes|mnt|media|tmp|var|private)/")
 
 
 def describe(garment):
@@ -131,6 +134,24 @@ def compare(before, after):
         if name in after["bones"] and np.linalg.norm(value - after["bones"][name]) > POSITION_TOLERANCE:
             problems.append(f"bone {name}: {value} -> {after['bones'][name]}")
     return problems or compare_faces(before, after)
+
+
+def local_paths(path):
+    """Absolute local paths stored in the FBX. Parses strings, since compressed arrays match by chance."""
+    from io_scene_fbx import parse_fbx
+
+    home = os.path.expanduser("~").replace("\\", "/").lower()
+    found = set()
+    pending = [parse_fbx.parse(path)[0]]
+    while pending:
+        element = pending.pop()
+        pending.extend(element.elems)
+        for value in element.props:
+            if isinstance(value, bytes):
+                text = value.decode("utf-8", errors="replace")
+                if LOCAL_PATH.search(text) or home in text.replace("\\", "/").lower():
+                    found.add(text)
+    return sorted(found)
 
 
 def load(blend, garment_names, static_mode):
@@ -314,11 +335,9 @@ def main():
         after[name] = describe(imported_meshes[name])
         problems.extend(f"{name}: {issue}" for issue in compare(before[name], after[name]))
 
-    with open(out_path, "rb") as stream:
-        content = stream.read()
-    home = os.path.expanduser("~")
-    if any(path.encode() in content for path in (home, home.replace("\\", "/"))):
-        problems.append("the FBX contains the home directory path")
+    leaked = local_paths(out_path)
+    if leaked:
+        problems.append(f"the FBX contains local paths {leaked}; disconnect these image textures before exporting")
 
     total_tris = sum(info["triangles"] for info in after.values())
     all_bones = sorted({b for info in after.values() for b in info["bones"]})
@@ -349,7 +368,7 @@ def main():
             },
         })
     if problems:
-        raise RuntimeError("the re-imported FBX does not match")
+        raise RuntimeError("the exported FBX failed verification")
     print("REIMPORT matches")
 
     for name in out_names:

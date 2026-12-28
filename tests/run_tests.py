@@ -1109,6 +1109,33 @@ def main():
         assert "unapplied_modifiers=['Mirror (MIRROR)']" in out, out
         print("PASS check_mesh.py rejects unapplied modifiers")
 
+        # 18. Local paths outside the home directory must not leak through image textures
+        leak_path = r"Q:\ClientName\secret.png" if os.name == "nt" else "/Volumes/ClientName/secret.png"
+        leak_py = tmp_path / "add_leaking_image.py"
+        leak_py.write_text(
+            "import bpy, sys\n"
+            "image = bpy.data.images.new('Leak', 4, 4)\n"
+            f"image.source, image.filepath = 'FILE', {leak_path!r}\n"
+            "material = bpy.data.objects['StaticBox'].material_slots[0].material\n"
+            "material.use_nodes = True\n"
+            "tree = material.node_tree\n"
+            "node = tree.nodes.new('ShaderNodeTexImage')\n"
+            "node.image = image\n"
+            "shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')\n"
+            "tree.links.new(node.outputs['Color'], shader.inputs['Base Color'])\n"
+            "bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--') + 1])\n",
+            encoding="utf-8",
+        )
+        leak_blend = tmp_path / "leak.blend"
+        run_cmd(blender_cmd(blender, t_blend, leak_py, [leak_blend]), label="add_leaking_image")
+        out, _ = run_cmd(
+            blender_cmd(blender, None, SCRIPTS_DIR / "export_garment.py",
+                        ["--blend", leak_blend, "--garment", "StaticBox", "--static", "--out", tmp_path / "leak.fbx"]),
+            expect_code=1, label="export_garment_local_path",
+        )
+        assert "the FBX contains local paths" in out and "ClientName" in out, out
+        print("PASS export_garment.py rejects local paths outside the home directory")
+
         # 15. Checks that cannot measure anything must not pass --strict
         poses_script = SCRIPTS_DIR / "check_poses.py"
         # The tubes sit clear of the body and below the arms, so each case isolates a single status.
