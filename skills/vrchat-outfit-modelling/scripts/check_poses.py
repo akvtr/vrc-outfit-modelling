@@ -9,7 +9,7 @@ Single garment:
       [--against Lining --against Trim] [--pose-file poses.json] \
       [--sync-key Lining Waist_slim Lining_Waist_slim] [--probe-group IntendedCoverage] \
       [--poses rest,arms_down,squat,forearm_twist,wide_stance] [--frame X Y Z WIDTH] \
-      [--report results.json] [--no-render] [--strict]
+      [--report results.json] [--no-render] [--strict] [--not-applicable "breast_bounce=no breast bones"]
 
 Multi-part layered outfit (absorbs legacy check_layers.py; ordered inner to outer):
   blender -b skinned.blend --factory-startup --disable-autoexec --python-exit-code 1 --python check_poses.py -- \
@@ -19,6 +19,13 @@ Multi-part layered outfit (absorbs legacy check_layers.py; ordered inner to oute
 The input .blend is never saved. Forces OBJECT mode and Armature POSE evaluation so saved REST-mode
 armatures never produce false-negative zero-poke results. Supports T-pose and A-pose via --rig-profile,
 twist/roll and wide-stance poses, combined Shape Keys ('A+B'), and intermediate Shape Keys ('A@0.5').
+
+Every problem prints STATUS <verdict> <check> <reason>, and the run ends with RESULT check_poses <verdict>:
+  FAIL        poke-through, constraint cycle, or Preserve Volume
+  UNMEASURED  nothing was measured, or the rig lacks a bone the pose depends on
+  WARN        crossing faces or pokes near an opening; poke counts vertices only, so look at the images
+  N/A         excluded with --not-applicable NAME=REASON (a pose or garment), or hidden with --hide
+--strict exits with code 2 on FAIL and UNMEASURED. WARN alone exits 0.
 """
 import argparse
 import os
@@ -33,11 +40,17 @@ from mathutils.bvhtree import BVHTree
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (  # noqa: E402
+    BLOCKING_STATUSES,
+    FAIL,
+    NOT_APPLICABLE,
+    UNMEASURED,
+    WARN,
     configure_utf8_stdout,
     ensure_object_mode,
     ensure_pose_mode_eval,
     evaluated_mesh_world,
     find_armature,
+    overall_status,
     parse_list_arg,
     write_json,
 )
@@ -50,6 +63,7 @@ from _rig import (  # noqa: E402
     load_poses,
     load_rig_profile,
     reset_pose,
+    split_missing_bones,
 )
 from render_views import render_views  # noqa: E402
 
@@ -277,7 +291,9 @@ def main():
     parser.add_argument("--report", type=Path, help="Save detailed JSON report")
     parser.add_argument("--frame", nargs=4, type=float)
     parser.add_argument("--strict", action="store_true",
-                        help="Exit with code 2 if any pose has poke > 0 or rig has constraint cycles")
+                        help="Exit with code 2 on any FAIL or UNMEASURED status")
+    parser.add_argument("--not-applicable", action="append", default=[], metavar="NAME=REASON",
+                        help="Record a pose or garment as N/A instead of UNMEASURED; never hides a FAIL")
     options = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 
     garment_names = parse_list_arg(options.garments or options.garment)
@@ -308,6 +324,34 @@ def main():
     if unknown_poses:
         parser.error(f"Unknown poses: {sorted(unknown_poses)}")
 
+    exempt = {}
+    for entry in options.not_applicable:
+        name, _, reason = entry.partition("=")
+        if name not in poses and name not in ALL_POSES and name not in garment_names:
+            parser.error(f"--not-applicable names no pose or garment: {name!r}")
+        if not reason.strip():
+            parser.error(f"--not-applicable needs a reason: {entry!r}")
+        exempt[name] = reason.strip()
+    statuses = []
+
+    def record(status, check, reason, *names):
+        """Log one non-PASS verdict; an exemption only covers checks that could not be measured."""
+        excuse = next((exempt[n] for n in names if n in exempt), None)
+        if status == UNMEASURED and excuse:
+            status, reason = NOT_APPLICABLE, f"{reason}; {excuse}"
+        statuses.append({"status": status, "check": check, "reason": reason})
+        print("STATUS", status, check, reason)
+
+    def pose_and_record(label, pose_name, pose):
+        missing = apply_pose(armature, pose, options.bones, profile=profile)
+        if missing:
+            print("POSE_MISSING_BONES", label, sorted(set(missing)))
+            required, optional = split_missing_bones(pose, missing)
+            if required:
+                record(UNMEASURED, label, f"pose incomplete, missing bones {required}", pose_name)
+            if optional:
+                record(NOT_APPLICABLE, label, f"rig has no optional bones {optional}")
+
     profile = load_rig_profile(options.rig_profile, options.bones)
     armature = next((find_armature(g) for g in garments if find_armature(g)), find_armature(body))
     if armature is None:
@@ -316,6 +360,7 @@ def main():
     cycles = detect_constraint_cycles(armature)
     if cycles:
         print("RIG_CYCLE_WARNING", len(cycles), [" -> ".join(c) for c in cycles[:5]])
+        record(FAIL, "rig", f"{len(cycles)} constraint cycle(s)")
     pv_warnings = []
     for g in garments:
         for mod in g.modifiers:
@@ -324,6 +369,7 @@ def main():
     if pv_warnings:
         print("PRESERVE_VOLUME_WARNING", pv_warnings,
               "(Unity/VRChat uses LBS only; disable Preserve Volume for accurate pose checks)")
+        record(FAIL, "rig", f"Preserve Volume enabled on {pv_warnings}")
     reset_pose(armature)
 
     shown = set(parse_list_arg(options.show)) or (set(garment_names) | {body.name})
@@ -389,9 +435,13 @@ def main():
                 outer_g = garments[j]
                 outer_idx = outer_polygons(in_pts, in_polys, outer_g, options.outer_mode)
                 if not outer_idx:
+                    record(WARN, f"{inner.name}->{outer_g.name}", "no outward faces over the inner layer; not compared")
                     continue
                 cov = covered_vertices(in_pts, in_nrm, outer_g, outer_idx, set(), options.cover_range)["POSE"]
-                if cov:
+                if not cov:
+                    record(WARN, f"{inner.name}->{outer_g.name}",
+                           "layers do not overlap at rest within --cover-range; not compared")
+                else:
                     print("LAYER_COVERED", inner.name, "under", outer_g.name, len(cov))
                     layer_pairs.append((inner, outer_g, outer_idx, cov, opening_vertices(outer_g)))
 
@@ -433,10 +483,16 @@ def main():
         "rest_covered": {st["garment"].name: st["rest_covered"] for st in part_state},
         "samples": [],
     }
-    any_poke = False
 
-    def examine(label, view_names, expected_keys=None):
-        nonlocal any_poke
+    def record_measurement(check, res, crossings):
+        if res["poke"]:
+            record(FAIL, check, f"poke={res['poke']} worst_mm={res['worst_mm']}")
+        if res["near_opening"]:
+            record(WARN, check, f"near_opening={res['near_opening']}")
+        if crossings:
+            record(WARN, check, f"crossing_faces={crossings}")
+
+    def examine(label, view_names, pose_name, expected_keys=None):
         points, _, skin_faces = evaluated_mesh_world(body)
         if probe_faces is not None and skin_faces != probe_faces:
             raise ValueError(f"Body topology changed during {label}")
@@ -467,6 +523,8 @@ def main():
             for other_name, other_tree in [(body.name, body_tree), *[(p.name, peer_trees[p.name]) for p in peers]]:
                 pairs = sorted(set(g_tree.overlap(other_tree)))
                 print("INTERSECTION", f"{tag}{label}", other_name, "pairs", len(pairs), "sample", pairs[:3])
+                if pairs:
+                    record(WARN, f"{g.name}x{other_name}/{label}", f"crossing_faces={len(pairs)}")
                 if options.report:
                     part_entry["pairs"][other_name] = pairs
                     part_entry["pair_samples"][other_name] = pair_world_samples(pairs, cloth, faces)
@@ -475,11 +533,16 @@ def main():
                 if not st["covered"][region]:
                     part_entry["regions"][region] = None
                     print(region, f"{tag}{label}", "UNMEASURED: no covered vertices")
+                    check = f"{g.name}/{region}/{label}"
+                    if st["rest_covered"][region]:
+                        record(NOT_APPLICABLE, check, "all covered vertices are hidden by --hide")
+                    else:
+                        record(UNMEASURED, check, "no covered vertices; raise --cover-range or use --outer-mode all",
+                               g.name, pose_name)
                     continue
                 candidates = [] if options.report else None
                 res = measure(points, cloth, faces, indices, st["covered"][region], st["openings"][region], candidates)
-                if res["poke"] > 0:
-                    any_poke = True
+                record_measurement(f"{g.name}/{region}/{label}", res, 0)
                 if options.report:
                     part_entry.setdefault("candidates", {})[region] = candidates
                 part_entry["regions"][region] = res
@@ -491,8 +554,7 @@ def main():
             out_pts, _, out_faces = cloth_cache[outer_g.name]
             res = measure(in_pts, out_pts, out_faces, outer_idx, cov, openings)
             layer_pairs_hit = sorted(set(surface(in_pts, in_faces).overlap(surface(out_pts, out_faces))))
-            if res["poke"] > 0:
-                any_poke = True
+            record_measurement(f"{inner.name}->{outer_g.name}/{label}", res, len(layer_pairs_hit))
             print("LAYER", f"{inner.name}->{outer_g.name}", label, res, "intersections", len(layer_pairs_hit))
             sample["layers"][f"{inner.name}->{outer_g.name}"] = {**res, "intersection_pairs": len(layer_pairs_hit)}
 
@@ -503,11 +565,9 @@ def main():
                          frame=options.frame, body_name=body.name, front_axis=profile["front_axis"])
 
     for label in labels:
-        missing = apply_pose(armature, poses[label], options.bones, profile=profile)
-        if missing:
-            print("POSE_MISSING_BONES", label, sorted(set(missing)))
+        pose_and_record(label, label, poses[label])
         views = ("front_quarter", "side", "back") if label in ("elbows_bent", "sit") else ("front_quarter", "back")
-        examine(label, views)
+        examine(label, views, label)
 
     for combo in parse_list_arg(options.keys):
         terms = parse_key_spec(combo)
@@ -545,17 +605,22 @@ def main():
             key_pose_labels.append("wrist_ankle")
         for label in key_pose_labels:
             pose_dict = poses.get(label, ALL_POSES[label])
-            apply_pose(armature, pose_dict, options.bones, profile=profile)
-            examine(f"{safe_label}_{label}", ("front_quarter", "side") if label == "rest" else (),
+            pose_and_record(f"{safe_label}_{label}", label, pose_dict)
+            examine(f"{safe_label}_{label}", ("front_quarter", "side") if label == "rest" else (), label,
                     expected_keys=expected_list if options.sync_key else None)
         for kb, _ in active_blocks:
             kb.value = 0.0
 
+    found = [entry["status"] for entry in statuses]
+    result = overall_status(found)
+    print("RESULT check_poses", result, {s: found.count(s) for s in (FAIL, UNMEASURED, WARN, NOT_APPLICABLE)})
+
     if options.report:
+        report.update(status=result, statuses=statuses)
         report["tested"] = {st["garment"].name: st["covered"] for st in part_state}
         write_json(options.report, report)
 
-    if options.strict and (any_poke or cycles or pv_warnings):
+    if options.strict and result in BLOCKING_STATUSES:
         sys.exit(2)
 
 

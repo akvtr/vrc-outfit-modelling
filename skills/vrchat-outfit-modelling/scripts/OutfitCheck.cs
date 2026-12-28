@@ -9,6 +9,9 @@
 //     [-fullView 0] [-closeView 0] [-ownRoots CapeRoot,SkirtRoot] [-toggleCheck 1] [-hideParts Jacket,Ribbon]
 //     [-colorSize 2048] [-mapSize 2048] [-bsNormals none|calc|import] [-play 1] [-keepAnimator 0|1]
 //
+// Passing an FBX to -outfit builds its Prefab and quick Materials in a new folder under
+// Assets/OutfitCheck_Generated on every run, so hand-tuned assets beside the FBX are never replaced.
+//
 // Key improvements for general-purpose verification:
 // - Recursive transform lookup (supports nested Body/Garment hierarchies, not only direct children).
 // - Camera framing derived dynamically from garment bounds (overridable via -fullView / -closeView).
@@ -48,6 +51,7 @@ public static class OutfitCheck
     private const float KnitTiling = 18;
     private const float KnitStrength = 0.35f;
     private const string ColorSuffix = "_Color.png";
+    private const string GeneratedRoot = "OutfitCheck_Generated";
     private const int MaxExParameterBits = 256;
     private const float OscillationDegThreshold = 3.5f;
 
@@ -72,6 +76,7 @@ public static class OutfitCheck
 
     private static readonly List<string> Problems = new List<string>();
     private static MaterialPreset _preset = new MaterialPreset();
+    private static string _generatedFolder;
 
     private static Color ToColor(float[] c, Color fallback)
     {
@@ -136,6 +141,22 @@ public static class OutfitCheck
         }
     }
 
+    // CreateFolder picks an unused name, so each run keeps the assets of every earlier run.
+    private static string GeneratedPath(string fileName)
+    {
+        if (string.IsNullOrEmpty(_generatedFolder))
+        {
+            var root = "Assets/" + GeneratedRoot;
+            if (!AssetDatabase.IsValidFolder(root)) AssetDatabase.CreateFolder("Assets", GeneratedRoot);
+            var name = Path.GetFileNameWithoutExtension(Argument("outfit"));
+            _generatedFolder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(root, name));
+            if (string.IsNullOrEmpty(_generatedFolder)) throw new IOException("Failed to create a folder in " + root);
+            Report("GENERATED " + _generatedFolder);
+        }
+        // Parts and -extra outfits can share a name within one run.
+        return AssetDatabase.GenerateUniqueAssetPath(_generatedFolder + "/" + fileName);
+    }
+
     private static void Report(string text) => Debug.Log("OUTFIT " + text);
 
     private static void Problem(string text)
@@ -147,6 +168,7 @@ public static class OutfitCheck
     public static void Run()
     {
         Problems.Clear();
+        _generatedFolder = null;
         LoadMaterialPreset();
         var play = Argument("play") == "1";
         var keepAnimator = Argument("keepAnimator") == "1";
@@ -185,7 +207,7 @@ public static class OutfitCheck
         if (!prefab)
         {
             Synchronize(cloths, body, List("keys"), Argument("keyPrefix"));
-            PrefabUtility.SaveAsPrefabAsset(outfit, Path.ChangeExtension(outfitPath, ".prefab"));
+            PrefabUtility.SaveAsPrefabAsset(outfit, GeneratedPath(Path.GetFileNameWithoutExtension(outfitPath) + ".prefab"));
         }
         foreach (var path in List("extra")) Dress(avatar, path, new Color(0.12f, 0.12f, 0.14f), "", null, targetPlatform);
         var ownBones = CompareBones(outfit, cloths);
@@ -298,23 +320,22 @@ public static class OutfitCheck
         outfit.transform.SetParent(avatar.transform, false);
 
         var renderers = outfit.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        string MaterialPath() => GeneratedPath(Path.GetFileNameWithoutExtension(path) + ".mat");
         if (perPartTextures != null && perPartTextures.Count > 0)
         {
-            var dir = Path.GetDirectoryName(path);
             var fallback = !string.IsNullOrEmpty(texture)
-                ? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture, targetPlatform)
+                ? CreateOutfitMaterial(MaterialPath(), color, texture, targetPlatform)
                 : null;
             foreach (var renderer in renderers)
             {
                 Material mat;
                 if (perPartTextures.TryGetValue(renderer.name, out var partTex))
                 {
-                    var matPath = Path.Combine(dir ?? "Assets", renderer.name + ".mat").Replace("\\", "/");
-                    mat = CreateOutfitMaterial(matPath, color, partTex, targetPlatform);
+                    mat = CreateOutfitMaterial(GeneratedPath(renderer.name + ".mat"), color, partTex, targetPlatform);
                 }
                 else
                 {
-                    fallback = fallback ?? CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, "", targetPlatform);
+                    fallback = fallback ?? CreateOutfitMaterial(MaterialPath(), color, "", targetPlatform);
                     mat = fallback;
                 }
                 renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => mat).ToArray();
@@ -322,7 +343,7 @@ public static class OutfitCheck
         }
         else
         {
-            var material = CreateOutfitMaterial(Path.ChangeExtension(path, ".mat"), color, texture, targetPlatform);
+            var material = CreateOutfitMaterial(MaterialPath(), color, texture, targetPlatform);
             foreach (var renderer in renderers)
                 renderer.sharedMaterials = renderer.sharedMaterials.Select(_ => material).ToArray();
         }

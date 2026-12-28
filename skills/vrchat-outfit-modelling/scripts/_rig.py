@@ -42,14 +42,17 @@ EXTENDED_POSES = {
     # Twist/roll & abduction poses catch candy-wrapper sleeve collapse and crotch/skirt tearing.
     "forearm_twist": {"Shoulder": ("Y", 6), "UpperArm": ("Y", 55), "LowerArm": ("Z", 110)},
     "upperarm_roll": {"Shoulder": ("Z", -10), "UpperArm": ("Z", -60), "UpperArm_roll": ("Y", 55)},
-    "wide_stance": {"UpperLeg": ("Y", 32), "UpperArm": ("Y", 50)},
+    # A leg points down, not sideways like an arm, so abduction needs the opposite Y sign.
+    "wide_stance": {"UpperLeg": ("Y", -32), "UpperArm": ("Y", 50)},
     # VRChat-specific high-frequency VR & FBT poses.
     "arms_cross": {"Shoulder": ("Z", -16), "UpperArm": ("Y", 42), "UpperArm#2": ("Z", -68), "LowerArm": ("Z", -85)},
     "arms_overhead": {"Shoulder": ("Y", -32), "UpperArm": ("Y", -105)},
     "neck_turn": {"Neck": ("Z", 28), "Head": ("Z", 35), "Neck#2": ("X", 18), "UpperArm": ("Y", 70)},
     "wrist_ankle": {"UpperArm": ("Y", 68), "LowerArm": ("X", -55), "Hand": ("Y", 45),
                     "Foot": ("X", 35), "Toes": ("X", -25)},
-    "fbt_sit": {"UpperLeg": ("X", -85), "UpperLeg#2": ("Y", 32), "LowerLeg": ("X", 115),
+    # Bend the knee while its hinge is still on X, then roll, flex, and open the hip so the shin folds
+    # inward. Ankles stop short of the midline because crossed shins would register as cloth poke-through.
+    "fbt_sit": {"LowerLeg": ("X", 100), "UpperLeg": ("Z", 60), "UpperLeg#2": ("X", -85), "UpperLeg#3": ("Z", 50),
                 "Spine": ("X", 12), "UpperArm": ("Y", 65)},
     "back_bend": {"Spine": ("X", -18), "Chest": ("X", -18), "UpperArm": ("Y", 58)},
     # Tests dynamic breast PhysBone droop + sway against garment chest weighting (especially --breast-dampen).
@@ -161,6 +164,9 @@ PAIRED_ALIASES = {
     "Toes": ("Toe.{1}", "Toe_{1}", "{0}.{1}", "{0}_{1}", "{2}ToeBase", "J_Bip_{1}_ToeBase",
              "mixamorig:{2}ToeBase", "toe.{1}", "toes.{1}"),
 }
+
+# Unity Humanoid does not require these, so a rig without them is valid and a pose can skip them.
+OPTIONAL_BONES = {"Shoulder", "Chest", "Neck", "Toes", "Breast"}
 
 FRONT_TO_YAW_DEG = {
     "-Y": 0.0,
@@ -358,6 +364,7 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
     """Apply a named pose dictionary with A-pose compensation and rig-profile bone resolution.
 
     Returns a list of canonical bone entries that could not be found on the armature.
+    split_missing_bones() separates the ones that invalidate the pose from the optional ones.
     """
     ensure_pose_mode_eval(armature)
     reset_pose(armature)
@@ -377,7 +384,10 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
 
         if canonical == "Breast":
             _, degrees = spec[:2]
-            for bname, side in find_breast_roots(armature):
+            breast_roots = find_breast_roots(armature)
+            if not breast_roots:
+                missing.append(canonical)
+            for bname, side in breast_roots:
                 sign = 1 if side == "L" else -1
                 deg = degrees if axis_name == "X" else degrees * sign
                 rotate_bone_world(armature, bname, axis_vec, deg)
@@ -422,6 +432,21 @@ def apply_pose(armature, pose, bone_pattern="{}.{}", profile=None):
             missing.append(canonical)
 
     return missing
+
+
+def split_missing_bones(pose, missing):
+    """Return (required, optional) missing bones for a pose.
+
+    Optional bones become required when they are the only thing the pose tests besides the arms,
+    which are lowered in most poses just to clear the torso.
+    """
+    names = sorted(set(missing))
+    tested = {re.split(r"#|_roll$", raw)[0] for raw in pose} - {"UpperArm"}
+    absent = {name.split(".", 1)[0] for name in names}
+    if tested and tested <= absent:
+        return names, []
+    required = [name for name in names if name.split(".", 1)[0] not in OPTIONAL_BONES]
+    return required, [name for name in names if name not in required]
 
 
 def detect_constraint_cycles(armature):

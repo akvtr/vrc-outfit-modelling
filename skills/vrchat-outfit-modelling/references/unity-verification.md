@@ -26,7 +26,7 @@ Unity.exe -batchmode -quit -projectPath "$root/unity/COPY_PROJECT" -logFile "$ro
 | `-play 1` / `-keepAnimator 0\|1` | Play ModeでPhysBone動作と終盤20フレーム発振を検証（`-quit` を外す）。Animator実動作も見るなら `-keepAnimator 1` |
 | `-toggleCheck 1` / `-hideParts P1,P2` | パーツ別OFF時の穴・影残り撮影 |
 
-手調整したMaterial・MA Blendshape Sync・PhysBone・MA Mesh Settingsを検証するときは、FBXではなく **保存済み `.prefab`** を `-outfit` へ渡す（FBXから再生成すると手設定が失われる）。
+手調整したMaterial・MA Blendshape Sync・PhysBone・MA Mesh Settingsを検証するときは、FBXではなく **保存済み `.prefab`** を `-outfit` へ渡す。FBXを渡すと、手設定を含まない確認用のPrefabと簡易Materialを `Assets/OutfitCheck_Generated/` の新しいフォルダに毎回作る（場所はログの `OUTFIT GENERATED`）。既存のPrefab・Materialは上書きしないが、テクスチャとFBXのImport設定は検査用に変更する。
 
 ## 2. 保存済みPrefabの必須確認項目
 

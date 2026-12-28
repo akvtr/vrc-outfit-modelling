@@ -31,7 +31,7 @@
 
 統合された `check_poses.py` で、まず全体と層間（`--check-layers`）を測り、必要に応じて `--separate-faces` で揺れる布を分離測定する。
 - フレアスカート・マント・ワイド袖など素体から6cm以上離れる布では、必ず **`--cover-range 0.20`（適宜調整）** と **`--outer-mode all`** を指定し、自動被覆の抜けを防ぐ。
-- `POSE`・`SEPARATE`・`LAYER`・`INTERSECTION`（面ペア数と座標サンプル）と出力画像を照合し、`--extended-poses`（`arms_cross`, `fbt_sit`, `forearm_twist`, `upperarm_roll`, `wide_stance`, `breast_bounce` 等）および複合・中間体型キー（`A+B`, `C@0.5`）も確認する。
+- `POSE`・`SEPARATE`・`LAYER`・`INTERSECTION`（面ペア数と座標サンプル）・`STATUS` と出力画像を照合し（判定区分は [SKILL.md 工程6](../SKILL.md)）、`--extended-poses`（`arms_cross`, `fbt_sit`, `forearm_twist`, `upperarm_roll`, `wide_stance`, `breast_bounce` 等）および複合・中間体型キー（`A+B`, `C@0.5`）も確認する。
 
 ## 4. 段階7・8：書き出しとPhysBone設定・発振検査
 
