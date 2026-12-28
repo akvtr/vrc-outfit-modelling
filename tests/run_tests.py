@@ -633,6 +633,7 @@ def main():
         t_blend = tmp_path / "synthetic_tpose.blend"
         t_fbx = tmp_path / "synthetic_tpose.fbx"
         a_blend = tmp_path / "synthetic_apose.blend"
+        w_blend = tmp_path / "synthetic_weight_cases.blend"
 
         # 1. measure_avatar.py on FBX (VRChat "Body" skip + rig profile) and A-pose blend
         rig_t = tmp_path / "rig_t.json"
@@ -928,7 +929,6 @@ def main():
         # 13. Realistic VRC Weight Transfer & Audit Regression Suite
         #     (Robust Weight Transfer + InpaintMask + Lining Sync + Rigid Centroid + Proxy Source +
         #      Mirror-X + Plum Infix Mirror Regex + Preserve Volume Hard Fail + Weight Heatmaps + VRC Poses)
-        w_blend = tmp_path / "synthetic_weight_cases.blend"
         w_skinned = tmp_path / "weight_cases_skinned.blend"
         out, _ = run_cmd(
             blender_cmd(blender, w_blend, SCRIPTS_DIR / "skin_garment.py",
@@ -1074,6 +1074,33 @@ def main():
         assert "POSE Breasts_big_breast_bounce" in out_vp and "POSE Breasts_big_arms_cross" in out_vp
         print("PASS VRC Robust Weight Transfer, rigid/lining/proxy/mirror, Plum infix bleed, Preserve Volume, "
               "weight heatmaps & VRC/FBT poses")
+
+        # 14. Pose directions (log keywords alone cannot catch a leg that moves the wrong way)
+        pose_py = tmp_path / "verify_pose_directions.py"
+        pose_py.write_text(
+            "import sys, bpy\n"
+            f"sys.path.insert(0, r'{SCRIPTS_DIR}')\n"
+            "from _rig import ALL_POSES, apply_pose\n"
+            "arm = bpy.data.objects['Armature']\n"
+            "def joints(pose):\n"
+            "    missing = apply_pose(arm, ALL_POSES[pose])\n"
+            "    assert not missing, (pose, missing)\n"
+            "    return {b.name: arm.matrix_world @ b.head for b in arm.pose.bones}\n"
+            "rest = joints('rest')\n"
+            "wide, sit = joints('wide_stance'), joints('fbt_sit')\n"
+            "for side, sign in (('L', 1), ('R', -1)):\n"
+            "    hip, knee, ankle = (f'{n}.{side}' for n in ('UpperLeg', 'LowerLeg', 'Foot'))\n"
+            "    assert sign * wide[ankle].x > sign * rest[ankle].x + 0.2, ('legs must open', side, wide[ankle])\n"
+            "    assert sign * sit[knee].x > sign * rest[knee].x + 0.1, ('knees must open', side, sit[knee])\n"
+            "    assert sit[knee].y < rest[knee].y - 0.1, ('thighs must point forward', side, sit[knee])\n"
+            "    assert 0 < sign * sit[ankle].x < sign * sit[knee].x - 0.1, ('shins must fold inward', side, sit[ankle])\n"
+            "    assert sit[ankle].z < sit[hip].z, ('ankles must stay below the hips', side, sit[ankle])\n"
+            "print('POSE_DIRECTIONS_OK')\n",
+            encoding="utf-8",
+        )
+        out, _ = run_cmd(blender_cmd(blender, w_blend, pose_py, []), label="verify_pose_directions")
+        assert "POSE_DIRECTIONS_OK" in out
+        print("PASS pose directions (wide_stance, fbt_sit)")
 
     print("\nALL SYNTHETIC REGRESSION TESTS PASSED!")
 
