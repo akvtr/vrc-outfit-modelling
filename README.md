@@ -13,7 +13,7 @@ VRChatアバター用衣装および汎用3Dモデル（リグ付き衣装・小
 | 3-B. トポロジー・UV | [トポロジー設計](skills/vrchat-outfit-modelling/references/topology.md)と[UVワークフロー](skills/vrchat-outfit-modelling/references/uv-workflow.md)に沿って面を張り、`check_mesh.py --strict`・`compare_shape.py`・`diagnose_topology.py`・表裏撮影で検証 |
 | 4. ベイクと質感 | `bake_maps.py`（OpenGL/DirectX Normal・AO・Curvature）と `paint_garment.py`（セル調＆PBRマップ）で[素材設計](skills/vrchat-outfit-modelling/references/materials.md)を再現し、[lilToonとモバイル質感](skills/vrchat-outfit-modelling/references/liltoon.md)で比較 |
 | 5. ウェイト・体型 | [ウェイト設計](skills/vrchat-outfit-modelling/references/weight-painting.md)に沿って `skin_garment.py`（Robust Weight Transfer・裏地同期・剛体化・プロキシ転送・ミラー対称化）でウェイト＆多層Shape Keysを転送し、4ボーン・LBS（`Preserve Volume` OFF）・対称性・ヒートマップ可視化で検査 |
-| 6. 変形・バグ解析 | `check_poses.py` でT/Aポーズ・VRChat/FBT姿勢（胸前交差・胸揺れ・あぐら・ねじれ・開脚等）・複合/中間体型・層間貫通・面交差を測り、[3Dバグ解析プレイブック](skills/vrchat-outfit-modelling/references/rig-animator-constraints.md)で原因を切り分ける |
+| 6. 変形・バグ解析 | `check_poses.py` でT/Aポーズ・VRChat/FBT姿勢（胸前交差・胸揺れ・あぐら・ねじれ・開脚等）・複合/中間体型・層間貫通・面交差を測り、`check_openings.py` で襟や袖口から中が透ける隙間を探し、[3Dバグ解析プレイブック](skills/vrchat-outfit-modelling/references/rig-animator-constraints.md)で原因を切り分ける |
 | 7. FBX書き出し | `export_garment.py` でクリーンセッションから書き出し（非Deform整理・任意三角化・静的プロップ対応）、再import照合とポリゴン数報告を実施 |
 | 8. Unity検証 | 必要な依頼で、`OutfitCheck.cs` と[Unity着用確認](skills/vrchat-outfit-modelling/references/unity-verification.md)によりPrefabの体型追従・着脱・Animator（Write Defaults/競合/EX 256bit）・Constraint循環・PhysBone発振・SDKランクを確認 |
 

@@ -1273,6 +1273,46 @@ def main():
         assert "POSE_DIRECTIONS_OK" in out
         print("PASS pose directions (wide_stance, fbt_sit)")
 
+        # 15. check_openings.py (a collar standing off the neck versus one that closes against it)
+        openings_blend = tmp_path / "openings.blend"
+        openings_py = tmp_path / "build_openings.py"
+        openings_py.write_text(
+            "import math, bpy\n"
+            "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+            "def shell(name, rings, bone=None):\n"
+            "    n = 24\n"
+            "    points = [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n), z)\n"
+            "              for r, z in rings for i in range(n)]\n"
+            "    faces = [(k * n + i, k * n + (i + 1) % n, (k + 1) * n + (i + 1) % n, (k + 1) * n + i)\n"
+            "             for k in range(len(rings) - 1) for i in range(n)]\n"
+            "    mesh = bpy.data.meshes.new(name)\n"
+            "    mesh.from_pydata(points, [], faces)\n"
+            "    item = bpy.data.objects.new(name, mesh)\n"
+            "    bpy.context.scene.collection.objects.link(item)\n"
+            "    if bone:\n"
+            "        item.vertex_groups.new(name=bone).add(range(len(points)), 1.0, 'REPLACE')\n"
+            "shell('Neck', [(0.05, 0.0), (0.05, 0.15), (0.05, 0.3)])\n"
+            "shell('GapCollar', [(0.1, 0.0), (0.1, 0.1), (0.1, 0.2)], 'Neck')\n"
+            "shell('ClosedCollar', [(0.1, 0.0), (0.1, 0.1), (0.1, 0.18), (0.052, 0.2)], 'Neck')\n"
+            f"bpy.ops.wm.save_as_mainfile(filepath=r'{openings_blend}')\n",
+            encoding="utf-8",
+        )
+        run_cmd([blender, "-b", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
+                 "--python", str(openings_py)], label="build_openings")
+        for garment, extra, code, verdict in (
+            ("GapCollar", [], 2, "FAIL"),
+            ("ClosedCollar", [], 0, "PASS"),
+            ("GapCollar", ["--not-applicable", "Neck=two-sided cloth"], 0, "PASS"),
+        ):
+            out, _ = run_cmd(
+                blender_cmd(blender, openings_blend, SCRIPTS_DIR / "check_openings.py",
+                            ["--garments", garment, "--occluders", "Neck", "--strict", *extra]),
+                expect_code=code, label=f"check_openings_{garment}",
+            )
+            assert f"RESULT check_openings {verdict}" in out, out
+            assert ("OPENING rest Neck" in out) == (garment == "GapCollar"), out
+        print("PASS check_openings.py (gap, closed collar, N/A)")
+
     print("\nALL SYNTHETIC REGRESSION TESTS PASSED!")
 
 

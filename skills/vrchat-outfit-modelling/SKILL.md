@@ -53,7 +53,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 [採寸から見本造形まで](references/garment-form.md)を使い、肩・腰・取り付け面などの支点から、内層→外層の順にブロックアウトする。[揺れる衣装](references/dynamics.md)は自由範囲も決める。全身と寄りは `render_views.py --frame-file` の構図を以降も使う。
 
-**完了条件**　粘土色の4方向・寄りで肩先、胸と腰の断面、丈、袖幅、開口、左右差を確認した。画像と仮定箇所を提示して承認を得て、`02_blockout.blend` と構図を保存した。
+**完了条件**　粘土色の4方向・寄りで肩先、胸と腰の断面、丈、袖幅、開口、左右差を確認した。首元・袖口・裾の[隙間の寸法](references/garment-form.md#首元袖口裾の隙間)を決め、首まわりは前・斜め・横・後ろに分けて実測した。画像と仮定箇所を提示して承認を得て、`02_blockout.blend` と構図を保存した。
 
 ## 3-A　詳細造形の見本を作る
 
@@ -65,7 +65,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 
 1. [トポロジー設計](references/topology.md)に沿って開口部・縫い目・関節から面を張り、裏地・Sharp Edge・UVシームを整える。`compare_shape.py` で見本との差を双方向に測って同構図で確認する。p95の初期目安は密着服1.0mm、標準服2.5mm、ハードサーフェス0.5mm。構造差や折り返しは別途記録する。
 2. [UVワークフロー](references/uv-workflow.md)に従い、縫い目で切って型紙に近く展開する。フレアや膨らみの幅を残し、矩形化は等幅の帯などに使う。島の縮尺、向き、余白、`uv_part` を確認し、意図的な重複とBake用U+1オフセットは `uv_reuse` で明示する。`uv_stretched_parts` に出た部位は[歪みの原因](references/uv-workflow.md#部位ごとの歪みを直す)を調べて直す。
-3. `check_mesh.py --strict` に加え、ワイヤー・表裏・欠陥画像で関節ループ、開口、法線、交差を確認する。衣装では着用状態に `UV Grid` と[仮柄](references/uv-workflow.md#衣装の試し描きbake前目視)を貼り替え、正面・側面・背面・継ぎ目の寄りで伸び、線幅、柄合わせを見る。無地にも確認用の円や二重線を置く。
+3. `check_mesh.py --strict` に加え、ワイヤー・表裏・欠陥画像で関節ループ、開口、法線、交差を確認する。衣装は `check_openings.py --strict` で、開口部から中が透けないことを確かめる。ベイク前なら形を直しても手戻りが少ない。続けて着用状態に `UV Grid` と[仮柄](references/uv-workflow.md#衣装の試し描きbake前目視)を貼り替え、正面・側面・背面・継ぎ目の寄りで伸び、線幅、柄合わせを見る。無地にも確認用の円や二重線を置く。
 
 **完了条件**　数値検査と形状・表裏の確認を通過した。柄を描く部位に `uv_stretched_parts` が残らず、残した部位は理由を記録した。衣装では、確定予定のUV図と仮柄の着用画像を `checks/03B/uv/` に保存し、伸びやずれが残る箇所は展開または原画を修正して撮り直した。採用版を `03B_game.blend` に保存した。
 
@@ -95,12 +95,13 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
    | 見る不具合 | 測り方 | 合格の目安 |
    |---|---|---|
    | 袖と帯など部品同士のめり込み | 別オブジェクトなら `check_poses.py --against 相手`、重ね着は `--check-layers`。同じオブジェクト内の部品は検査用複製で分けて `--against` で測る | 静止時になかった交差が、外から見える位置にない |
+   | 襟・袖口・裾・重なりから中が透ける隙間 | `check_openings.py` を `rest`・`arms_down`・`neck_turn` と日常動作で実行し、`OPENING` の位置と向きを `render_views.py --face-orientation` で撮る（赤が見えたら穴） | `RESULT check_openings PASS`。意図した開きだけを理由付きで `N/A` にする |
    | 布と柄の伸び | `diagnose_topology.py --compare-rest --pose walk` など。JSONの `flagged` を `part` ごとに集計する | 柄のある面で辺の `maximum` が1.5以下（初期目安）。超えたら柄を貼った画像で確認し、構造かウェイトを直す |
    | 同じ部品の層の突き抜け（前合わせの上下など） | 姿勢を固定した検査用複製の自己交差と、柄を貼った寄り画像 | 下の層の色が表に出ない |
 
 3. [バグの切り分け](references/rig-animator-constraints.md)で形・面の流れ・ウェイト・支点・体型キーを一つずつ調べる。変形後の自己交差は姿勢を固定した検査用複製で測る。素体非表示キーは必要な箇所だけ使い、開口や着脱時も確認する。
 
-**完了条件**　対応する条件で見える貫通、部品同士のめり込み、布と柄の伸び、関節のつぶれ、層の逆転、硬い部品の歪みを解消した。姿勢ごとの数値と画像を `checks/06/` に揃えた。未解消の条件は画像とログを添えて対応範囲を明示合意した。
+**完了条件**　対応する条件で見える貫通、開口部から中が透ける隙間、部品同士のめり込み、布と柄の伸び、関節のつぶれ、層の逆転、硬い部品の歪みを解消した。姿勢ごとの数値と画像を `checks/06/` に揃えた。未解消の条件は画像とログを添えて対応範囲を明示合意した。
 
 ## 7　FBXを書き出して再import照合する
 
@@ -183,6 +184,7 @@ description: VRChatアバター用衣装および汎用3Dモデル（リグ付�
 | `scripts/paint_garment.py` | 色・描き影・lilToon用＆PBR用マップ作成、`--guide`/`--check-art`（`uv run` で実行） |
 | `scripts/skin_garment.py` | Robust Weight Transfer（距離・法線フィルタ＋コタンジェント調和補間・陰的平滑）・裏地同期・剛体化・プロキシ転送・ミラー対称化・多層Shape Keys転送 |
 | `scripts/check_poses.py` | T/Aポーズ・VRChat/FBT姿勢（胸前交差・胸揺れ・ねじれ・開脚・あぐら等）・複合/中間体型・層間貫通・面交差の統合検査 |
+| `scripts/check_openings.py` | 襟・袖口・裾・重なりの隙間から中が透ける箇所の検出（片面表示を想定、姿勢別） |
 | `scripts/export_garment.py` | リグ付き衣装／静的プロップのクリーンFBX書き出し（非Deform整理・任意三角化）と再import照合 |
 | `scripts/OutfitCheck.cs` | Unityバッチでの着せ付け・Animator/WD/Constraint/PhysBone監査・Aポーズ/Mobile対応・Play Mode発振確認 |
 | `scripts/_common.py` / `_rig.py` | スクリプト群の共通ユーティリティ・リグ/ポーズ計算（単体実行しない） |

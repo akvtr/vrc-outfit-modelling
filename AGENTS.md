@@ -40,6 +40,7 @@
 | `paint_garment.py` | Colorと `--maps`（BakedNormal使用時は補助シワ法線を二重合成しない、`--pbr` 出力可）が正常生成される |
 | `skin_garment.py` | Robust Weight Transfer（距離・法線フィルタ＋調和補間・陰的平滑）、`--fit`・`--inpaint-mask`・`--lining-from`/`--lining-group`・`--rigid-groups`・`--proxy-source`・`--mirror-x`・`--clean-non-deform` が動作し `Preserve Volume` OFF・`unassigned 0`・`<=4`・`unnormalized 0` |
 | `check_poses.py` | T/Aポーズ・VRChat/FBT姿勢（`arms_cross`/`breast_bounce`/`fbt_sit`/`wrist_ankle`等）・複合/中間Shape Key・`--check-layers`・`--cover-range`・`INTERSECTION` が動作し、`STATUS`・`RESULT` が `FAIL`/`UNMEASURED`/`WARN`/`N/A` を区別して `--strict` は前2者で終了コード2を返し、`REST` 固定アーマチュア自動 `POSE` 評価と `Preserve Volume` 警告が機能する |
+| `check_openings.py` | 首から浮いた襟は `OPENING` と `FAIL`（`--strict` で終了コード2）、首に沿う襟は `PASS`、`--not-applicable` は `N/A` になる |
 | `export_garment.py` | `Pin` 等の非Deformグループを安全整理し、`REIMPORT matches`・`REPORT` を出力（`--static` / `--triangulate` 含む） |
 | `OutfitCheck.cs` | 複製プロジェクトで `OUTFIT RESULT ok`、Animator/WD・EX Parameters・Constraints・PhysBone発振ログと画像を照合 |
 
